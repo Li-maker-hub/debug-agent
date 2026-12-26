@@ -4,7 +4,7 @@
 
 ## 快速开始
 
-依赖（Python 3.12）：`pip install requests beautifulsoup4 pillow numpy onnxruntime`
+依赖（Python 3.12+）：`pip install requests beautifulsoup4 pillow numpy onnxruntime`
 
 ```powershell
 python agent.py --baseurl <url> --key <token> prompt "<task>"

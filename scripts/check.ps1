@@ -55,7 +55,7 @@ function Assert-NoGrepMatches {
     Write-Host "[check] ${Label}: clean"
 }
 
-Assert-NoGrepMatches "forbidden symbols" "choose_playbooks|_apply_web_route_budget|chosen_playbooks|route_result|require_tool_round" @(".", ":!CHANGELOG.md")
+Assert-NoGrepMatches "forbidden symbols" "choose_playbooks|_apply_web_route_budget|chosen_playbooks|route_result|require_tool_round" @(".", ":!CHANGELOG.md", ":!scripts/check.ps1")
 Assert-NoGrepMatches "README stale terms" "JevDecisionLayer|semantic_choice|select_playbooks|reroute_playbooks|research/|probe/|78 项|53/53" @("README.md")
 
 & $Python -m ruff check dsh agent.py tests
