@@ -211,7 +211,8 @@ def derive_output_contract(prompt: str) -> OutputContract:
         r"|直接(?:给出|输出|回答)(?:答案|结果)?"
         r"|一句话(?:回答|概括)?"
         r"|答案只要"
-        r"|only\s+(?:output|return|give|respond with)"
+        r"|only\s+(?:output|return|give|respond with|answer)\b"
+        r"|\b(?:output|answer|respond|reply|return)\s+(?:only|exactly)\b"
         r"|no\s+explanation|do not explain|just\s+(?:the\s+)?answer|answer only",
         p, re.I,
     ))
@@ -434,32 +435,44 @@ def contract_needs_model(
     instruction_text = _strip_urls_and_code(p)
     signals: List[str] = []
 
-    if re.search(r"\bjson\b|json\s*(?:格式|对象|数组|输出)", instruction_text, re.I):
+    if re.search(
+        r"(?<![A-Za-z0-9_./])json(?![A-Za-z0-9_./])"
+        r"|json\s*(?:格式|对象|数组|输出)"
+        r"|\bin\s+json\b|format\s*[:：]\s*json\b",
+        instruction_text, re.I,
+    ):
         signals.append("json_format")
     if re.search(r"分别|各自|依次", instruction_text):
         signals.append("multi_field_distribution")
     # A shape token (HH:MM / YYYY-MM-DD) or a pure numeric-only single value
     # already tells the fallback all it needs; only unresolved format prose or
-    # multi-field templates need the model.
+    # multi-field templates need the model.  Explicit English cues ("exactly",
+    # "format:") still win because they usually introduce a concrete shape.
     format_resolved = bool(c.format_shape or (c.numeric_only and c.mode == "concise"))
-    if (
-        not format_resolved
-        and re.search(r"格式|format|模板|template|形如|按.{0,12}样式", instruction_text, re.I)
+    strong_format_cue = re.search(r"\bexactly\b|\bformat\s*[:：]", instruction_text, re.I)
+    if ((not format_resolved) or bool(strong_format_cue)) and re.search(
+        r"格式|format|模板|template|形如|按.{0,12}样式|"
+        r"\bexactly\b|\bformat\s*[:：]",
+        instruction_text, re.I,
     ):
         signals.append("format_template")
-    # A bare "只输出/仅输出" is unambiguous for a single concise value; only
-    # treat it as ambiguous when the requested object is semantic/structured
-    # (整理/结论/分析/步骤/...) or the fallback is not already single-value concise.
+    # Bilingual "only output / answer only": like the Chinese form, only let
+    # it trigger when the requested object is semantic/structured or when the
+    # fallback is not already a single-value concise contract.
     only_output_match = re.search(
-        r"(?:只|仅)\s*(?:输出|给出|回复)\s*([^。！？!?\n]{0,80})",
-        instruction_text,
+        r"(?:只|仅)\s*(?:输出|给出|回复)\s*([^。！？!?\n]{0,80})"
+        r"|\b(?:output|answer|return|respond(?:\s+with)?|reply(?:\s+with)?)\s+only\s+([^.!?\n]{0,80})"
+        r"|\bonly\s+(?:output|answer|return|respond\s+with|reply\s+with)\s+([^.!?\n]{0,80})",
+        instruction_text, re.I,
     )
     if only_output_match and not c.numeric_only:
-        only_object = only_output_match.group(1)
+        only_object = next((g for g in only_output_match.groups() if g), "")
         semantic_object = re.search(
             r"整理|总结|结论|分析|解释|说明|步骤|过程|比较|列出|报告|方案|"
-            r"理由|原因|建议|观点|概述|摘要|评价|论证|描述",
-            only_object,
+            r"理由|原因|建议|观点|概述|摘要|评价|论证|描述|"
+            r"summar|conclusion|analysis|analy[sz]e|explain|explanation|steps?|process|compar|"
+            r"report|plan|reason|justif|suggest|recommend|opinion|overview|abstract|evaluat|describ",
+            only_object, re.I,
         )
         single_value_concise = bool(
             c.mode == "concise"

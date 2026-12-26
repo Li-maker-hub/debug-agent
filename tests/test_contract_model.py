@@ -101,6 +101,32 @@ class ContractConfidenceTests(unittest.TestCase):
             self.assertTrue(needs_model, prompt)
             self.assertTrue(signals, prompt)
 
+    def test_english_format_and_semantic_signals_trigger_contract_call(self):
+        cases = {
+            "Return the result in JSON.": "json_format",
+            "Format: name | score": "format_template",
+            "Output exactly `ALPHA BRAVO`.": "format_template",
+            "Output only a summary of the findings.": "only_output_ambiguous",
+            "Answer only the final conclusion.": "only_output_ambiguous",
+        }
+        for prompt, expected_signal in cases.items():
+            needs_model, signals = contract_needs_model(prompt)
+            self.assertTrue(needs_model, prompt)
+            self.assertIn(expected_signal, signals, prompt)
+
+    def test_english_pure_single_value_output_only_uses_fallback(self):
+        for prompt in (
+            "Output only the number.",
+            "Output only the integer.",
+            "Output only the single line.",
+            "Output only the uppercase plaintext.",
+            "Answer only the total.",
+        ):
+            contract = derive_output_contract(prompt)
+            needs_model, signals = contract_needs_model(prompt, contract)
+            self.assertFalse(needs_model, prompt)
+            self.assertEqual(signals, [], prompt)
+
     def test_fallback_field_conflict_triggers_contract_call(self):
         needs_model, signals = contract_needs_model(
             "题面",
