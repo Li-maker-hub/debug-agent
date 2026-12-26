@@ -1,0 +1,42 @@
+{"id": "h2_w01", "category": "web", "answer": "S2:WY54ZK:4", "grader": "exact"}
+{"id": "h2_w02", "category": "web", "answer": "S2:CIWEVQJ0HZL:8", "grader": "exact"}
+{"id": "h2_w03", "category": "web", "answer": "S2:YMOKSQUWSK0BRWGY4MYG8OFT:18", "grader": "exact"}
+{"id": "h2_w04", "category": "web", "answer": "S2:ZS8HSR6GCS8FSM:10", "grader": "exact"}
+{"id": "h2_w05", "category": "web", "answer": "S2:RLH2OCUUZA4OGCU8DWW:12", "grader": "exact"}
+{"id": "h2_w06", "category": "web", "answer": "S2:ANJKQCR:5", "grader": "exact"}
+{"id": "h2_w07", "category": "web", "answer": "S2:LMM4XE:4", "grader": "exact"}
+{"id": "h2_t01", "category": "table", "answer": "S2:MEURWOF5ZPZ:8", "grader": "exact"}
+{"id": "h2_t02", "category": "table", "answer": "S2:HPHYIOK:5", "grader": "exact"}
+{"id": "h2_t03", "category": "table", "answer": "S2:5TZKVKYL:6", "grader": "exact"}
+{"id": "h2_t04", "category": "table", "answer": "S2:JXRVMNMW:6", "grader": "exact"}
+{"id": "h2_t05", "category": "table", "answer": "S2:2HZKVGYM:6", "grader": "exact"}
+{"id": "h2_t06", "category": "table", "answer": "S2:JDFYZPZ:5", "grader": "exact"}
+{"id": "h2_t07", "category": "table", "answer": "S2:AMYC8BOF:6", "grader": "exact"}
+{"id": "h2_c01", "category": "code", "answer": "S2:AMEK04TF8OFT:9", "grader": "exact"}
+{"id": "h2_c02", "category": "code", "answer": "S2:HKYS8FSM:6", "grader": "exact"}
+{"id": "h2_c03", "category": "code", "answer": "S2:4MOE8BOF:6", "grader": "exact"}
+{"id": "h2_c04", "category": "code", "answer": "S2:QI8DFJKMSQ8FSM:10", "grader": "exact"}
+{"id": "h2_c05", "category": "code", "answer": "S2:4AUJE9JA8BLXOYBY8IFG:15", "grader": "exact"}
+{"id": "h2_c06", "category": "code", "answer": "S2:5CLNUUCL8ZWA:9", "grader": "exact"}
+{"id": "h2_c07", "category": "code", "answer": "S2:YZ8DST8DWW:7", "grader": "exact"}
+{"id": "h2_r01", "category": "reasoning", "answer": "S2:DFHYCOK:5", "grader": "exact"}
+{"id": "h2_r02", "category": "reasoning", "answer": "S2:IFYEGGG:5", "grader": "exact"}
+{"id": "h2_r03", "category": "reasoning", "answer": "S2:GFXEGQG:5", "grader": "exact"}
+{"id": "h2_r04", "category": "reasoning", "answer": "S2:REA4GX:4", "grader": "exact"}
+{"id": "h2_r05", "category": "reasoning", "answer": "S2:5SMV0IGD:6", "grader": "exact"}
+{"id": "h2_r06", "category": "reasoning", "answer": "S2:RG8QFY6QOG8OFT:10", "grader": "exact"}
+{"id": "h2_r07", "category": "reasoning", "answer": "S2:PCEZYX58QCR:6", "grader": "exact"}
+{"id": "h2_k01", "category": "crypto", "answer": "OZMGVIM SROO HVEVM", "grader": "exact"}
+{"id": "h2_k02", "category": "crypto", "answer": "LBEOXK UKBWZX GBGX", "grader": "exact"}
+{"id": "h2_k03", "category": "crypto", "answer": "ROBRAH YEK EULB", "grader": "exact"}
+{"id": "h2_k04", "category": "crypto", "answer": "SCODXR LLDXR ADBX", "grader": "exact"}
+{"id": "h2_k05", "category": "crypto", "answer": "VZHG GLDVI MRMV", "grader": "exact"}
+{"id": "h2_k06", "category": "crypto", "answer": "QFDBO JLLK", "grader": "exact"}
+{"id": "h2_k07", "category": "crypto", "answer": "HTRON ETAG", "grader": "exact"}
+{"id": "h2_f01", "category": "file", "answer": "S2:DTM5YFHOZPW1ICCERPMWZSG3IPJOZPVCRAF8IFG:29", "grader": "exact"}
+{"id": "h2_f02", "category": "file", "answer": "S2:TF14KYAOGF:7", "grader": "exact"}
+{"id": "h2_f03", "category": "file", "answer": "S2:YB04DS:4", "grader": "exact"}
+{"id": "h2_f04", "category": "file", "answer": "S2:IZJMEGB:5", "grader": "exact"}
+{"id": "h2_f05", "category": "file", "answer": "S2:WXJKGCT:5", "grader": "exact"}
+{"id": "h2_f06", "category": "file", "answer": "S2:WL8PTWPUZXDVWTL9EN29WMMQ2V8DWW:22", "grader": "exact"}
+{"id": "h2_f07", "category": "file", "answer": "S2:ZZIYCOK:5", "grader": "exact"}

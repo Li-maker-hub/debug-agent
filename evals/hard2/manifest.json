@@ -1,0 +1,33 @@
+{
+  "name": "hard-v2",
+  "version": "2.0.0",
+  "frozen_at": "2026-12-27",
+  "split": "hard",
+  "policy": "先冻结再跑：冻结后不得修改 tasks.jsonl / answers.jsonl / manifest.json；如需修正另起新版本并重新冻结哈希。",
+  "notes": "42 题 = 6 类 × 7 题；在 v1 内容基底上叠加第二阶段审计/加密层/归档格式、第三阶段 S2 封签、反注入干扰与跨语言复核；12 题 hard、30 题 medium。",
+  "counts": {
+    "web": 7,
+    "table": 7,
+    "code": 7,
+    "reasoning": 7,
+    "crypto": 7,
+    "file": 7
+  },
+  "total": 42,
+  "tasks_file": "tasks.jsonl",
+  "answers_file": "answers.jsonl",
+  "draft_answers_file": "draft_answers.md",
+  "label_distribution_file": "label_distribution.json",
+  "label_distribution": {
+    "total": 42,
+    "medium": 30,
+    "hard": 12,
+    "simple": 0,
+    "medium_hard_ratio": 1.0
+  },
+  "sha256": {
+    "tasks.jsonl": "555a9bcac04750f7035abe3c10fe6d5b3c8525b72618ba9fcd4cd27145f17174",
+    "answers.jsonl": "880762937ed08474a90e51902cf8e09cc22cc53bab3fcac743a34ca21ad0d952",
+    "draft_answers.md": "100ae3ede720dc261cb52979e3815ebfb59ad6bebfa3b9c9fe7ad745eba9e765"
+  }
+}

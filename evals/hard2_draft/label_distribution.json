@@ -1,0 +1,51 @@
+{
+  "total": 42,
+  "counts": {
+    "simple": 0,
+    "medium": 30,
+    "hard": 12
+  },
+  "ratios": {
+    "simple": 0.0,
+    "medium": 0.7143,
+    "hard": 0.2857
+  },
+  "medium_hard_count": 42,
+  "medium_hard_ratio": 1.0,
+  "by_category": {
+    "web": {
+      "simple": 0,
+      "medium": 5,
+      "hard": 2
+    },
+    "table": {
+      "simple": 0,
+      "medium": 5,
+      "hard": 2
+    },
+    "code": {
+      "simple": 0,
+      "medium": 5,
+      "hard": 2
+    },
+    "reasoning": {
+      "simple": 0,
+      "medium": 5,
+      "hard": 2
+    },
+    "crypto": {
+      "simple": 0,
+      "medium": 5,
+      "hard": 2
+    },
+    "file": {
+      "simple": 0,
+      "medium": 5,
+      "hard": 2
+    }
+  },
+  "avg_score": 0.6172,
+  "files": [
+    "C:\\Users\\lcl\\Doubao\\chats\\2026-12-24\\new-chat-1\\debug-agent\\evals\\hard2_draft\\tasks.jsonl"
+  ]
+}
