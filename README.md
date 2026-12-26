@@ -32,9 +32,9 @@ python agent.py --baseurl <url> --key <token> prompt "<task>"
 ## 目录结构
 
 - `agent.py`：薄入口（CLI → `run_agent` → `<hb_result>`）；`agent_contract.py`、`agent_memory.py`：兼容 shim。
-- `dsh/` 核心包：`dsh/config.py`、`dsh/loop.py`、`dsh/model.py`、`dsh/decision.py`、`dsh/answer.py`、`dsh/memory.py`、`dsh/fetching.py`、`dsh/workspace.py`、`dsh/sandbox.py`、`dsh/tools.py`、`dsh/providers.py`、`dsh/skills.py`、`dsh/net.py`、`dsh/textutil.py`、`dsh/trace.py`、`dsh/prompts.py`、`dsh/agent_contract.py`。
+- `dsh/` 核心包：`dsh/config.py`、`dsh/loop.py`、`dsh/model.py`、`dsh/decision.py`、`dsh/answer.py`、`dsh/memory.py`、`dsh/fetching.py`、`dsh/workspace.py`、`dsh/sandbox.py`、`dsh/tools.py`、`dsh/providers.py`、`dsh/skills.py`、`dsh/net.py`、`dsh/textutil.py`、`dsh/trace.py`、`dsh/prompts.py`、`dsh/plan_verify.py`（Phase 1 规划/校验/采样/路由纯逻辑）、`dsh/agent_contract.py`。
 - `skills/`：playbook + 2 个 provider；示例：`skills/searxng_search/skill.json`、`skills/searxng_search/provider.py`、`skills/crypto_cipher/skill.json`、`skills/attachment_clues/ocr.py`。大资产（`skills/attachment_clues/rec.onnx` 等）通过 release 资产分发，不入 git 跟踪，见下文“大资产”。
-- `tests/`：`test_agent_core.py`、`test_invariants.py`、`test_sandbox_paths.py`、`test_structured_finalizer.py`、`test_contract_model.py`、`test_report_metrics.py`、`test_skill_lint.py`、`test_run_heldout.py`、`test_verify_live_web.py`、`test_aggregate_runs.py`、`test_contract_audit.py`、`fixtures/minimal_loop_trace.json`。
+- `tests/`：`test_agent_core.py`、`test_invariants.py`、`test_sandbox_paths.py`、`test_structured_finalizer.py`、`test_contract_model.py`、`test_report_metrics.py`、`test_skill_lint.py`、`test_run_heldout.py`、`test_verify_live_web.py`、`test_aggregate_runs.py`、`test_contract_audit.py`、`test_phase1_plan_verify.py`、`fixtures/minimal_loop_trace.json`。
 - `evals/`：`run_eval.py` 离线回放回归套件（3 个手写 smoke case + 8 个脱敏真实 trace 冻结回放 case）、`run_heldout.py` 真实模型 held-out/OOD runner（支持 `--repeat N` 稳定性复跑）、`replay_model.py` 本地 OpenAI 兼容回放服务、`heldout/` 冻结 held-out 集、`ood/` 分布外鲁棒集、`live_web/` 真联网检索草案（draft，未冻结、不跑不计分，含人工核验清单）；详见 `evals/README.md`。
 - `scripts/`：`check.ps1` 一键检查、`skill_lint.py` playbook 五段与黑名单校验、`fetch_assets.py` 大资产校验/拉取、`report_metrics.py` 主指标/契约调用统计/失败分类与冻结 manifest 校验、`verify_live_web.py` live_web 草案结构与来源可达性核验清单生成（`detail` 记录 HTTP 状态/最终 URL/错误类型，非 2xx 标 ⚠️）、`aggregate_runs.py` 多 run 均值/标准差聚合、`contract_audit.py` fallback 契约信号只读审计。
 - 入口：`dsh_agent.cmd`（调用 `agent.py`）与 `dsh_agent.exe`（由 `tools/launcher.cs` 编译的启动器，release 资产）。
@@ -72,6 +72,13 @@ python agent.py --baseurl <url> --key <token> prompt "<task>"
 | `HB_ALLOW_UNTRUSTED_PROVIDER_PLUGINS` | 放行未声明 `trusted: true` 的 provider 插件 |
 | `HB_PYTHON` | `dsh_agent.cmd` 指定的 Python 解释器 |
 | `HB_AGENT_LOG` / `HB_AGENT_DEBUG_DIR` | 诊断日志路径 / 逐题 debug summary 目录 |
+| `HB_PLAN` | Phase 1 Planner：未设置时 medium/hard 开启、simple 跳过；`1` 全题开启；`0` 关闭 |
+| `HB_VERIFY` | Phase 1 Verifier：默认开启，`0` 全局关闭（触发条件：label medium/hard、候选 warnings、此前 gate_retry） |
+| `HB_SAMPLES` | Phase 1 Best-of-N 样本数（1–5）；未设置时 hard 默认 3、其他 1 |
+| `HB_MODEL_ROUTING` | Phase 1 模型/预算路由总开关，默认关闭（`1` 开启） |
+| `HB_MODEL_SMALL` / `HB_MODEL_LARGE` | 路由开启时 simple→small、hard→large，未设则沿用基础模型 |
+| `HB_ROUTED_HARD_ROUND_BONUS` / `HB_ROUTED_HARD_TIME_BONUS` | 路由开启且 hard 档时追加轮次/时间预算（默认 2 轮 / 20s） |
+| `HB_REFLECTION` / `HB_REFLECTION_MAX_ATTEMPTS` | Phase 1 Reflection 修订重试（默认开启，最多 2 次；`0` 保留旧单次 gate retry） |
 
 ## 写一个技能
 
@@ -86,7 +93,7 @@ python agent.py --baseurl <url> --key <token> prompt "<task>"
 python -m unittest discover -s tests
 ```
 
-当前测试数：以 `python -m unittest discover -s tests` 实跑输出为准，当前为 **199**（`tests/test_agent_core.py` + `tests/test_invariants.py` + `tests/test_sandbox_paths.py` + `tests/test_structured_finalizer.py` + `tests/test_contract_model.py` + `tests/test_report_metrics.py` + `tests/test_skill_lint.py` + `tests/test_run_heldout.py` + `tests/test_verify_live_web.py` + `tests/test_aggregate_runs.py` + `tests/test_contract_audit.py`）。
+当前测试数：以 `python -m unittest discover -s tests` 实跑输出为准，当前为 **220**（`tests/test_agent_core.py` + `tests/test_invariants.py` + `tests/test_sandbox_paths.py` + `tests/test_structured_finalizer.py` + `tests/test_contract_model.py` + `tests/test_report_metrics.py` + `tests/test_skill_lint.py` + `tests/test_run_heldout.py` + `tests/test_verify_live_web.py` + `tests/test_aggregate_runs.py` + `tests/test_contract_audit.py` + `tests/test_phase1_plan_verify.py`）。
 
 一键检查（py_compile + unittest + skill_lint + 提示词/术语门禁 + ruff）：
 
@@ -154,6 +161,41 @@ powershell -ExecutionPolicy Bypass -File scripts/check.ps1
 分项成功率：heldout #1 为 code 20/20、crypto 20/20、file 20/20、reasoning 19/20、table 20/20、web 17/20；#2 为 code 20/20、crypto 20/20、file 19/20、reasoning 20/20、table 20/20、web 18/20；OOD 两次 6 类均 6/6。
 
 **采样波动说明**：本轮未改 agent 解题逻辑/grader，仅补 runner telemetry、`--repeat`、聚合与审计脚本。heldout 基线 `20261226_211927` 为 118/120（失败 `w02`、`w10`），新两次为 116/120（失败 `w04` “8 月 18 日”、`w10` “5 月 1 日”、`w15` 341.0≠328.5、`r08` 带解释的 “取到红球的概率是 2/5”）与 117/120（失败 `w04`、`w10`、`f05` fallback_abstain）。两次新跑之间差 1 题；这些题是输出空格/措辞/计算/门禁采样波动，非回归；`w02` 在新两次均输出正确 `1911 沈`，`w07` 在新两次均保持 `10:07`，OOD 两次均 36/36（含 `o_k01`）。
+
+### Phase 1：Plan → Execute → Verify 复跑（2026-12-26）
+
+本阶段新增：Planner（`[TASK PLAN]` 注入 system 尾部）、无工具 Verifier、Best-of-N 采样、按难度模型/预算路由、Reflection 修订重试；均为纯通用逻辑，无按题特判。默认配置（不设 Phase 1 环境变量）保持既有行为不降分，另跑一组全开配置观察能力触发与成本：
+
+| 指标 | heldout 基线复跑 `20261226_211927` | Phase 1 默认配置 `20261226_221926` | Phase 1 全开 `20261226_222242` |
+|---|---:|---:|---:|
+| 任务成功率 | 98.3% (118/120) | **99.2% (119/120)** | 96.7% (116/120) |
+| 字段级准确率 | 98.3% | 99.2% | 96.7% |
+| 平均轮次 | 3.575 | 3.533 | 3.567 |
+| 平均 Token | 9,418.8 | 9,296.3 | 10,134.2 |
+| 总 Token | 1,130,260 | 1,115,553 | 1,216,109 |
+| 平均耗时 | 3.826s | 3.878s | 6.363s |
+| 总耗时 (wall) | 116.891s | 117.640s | 197.828s |
+| Contract 模型调用 | 5 次 / 4.2% | 5 次 / 4.17% | 5 次 / 4.17% |
+| Health | OK (0/0/0) | OK (0/0/0) | OK (0/0/0) |
+| 失败分布 | retrieval_miss 2 | retrieval_miss 1 (`w10` “5 月 1 日”空格) | retrieval_miss 2 (`w02` 全名、`w15` 341.0)、wrong_answer 2 (`k08` 去空格、`r08` 带解释) |
+
+OOD 对照（同为 2026-12-26 新时间戳 run，本地快代理 `--parallel 4`）：
+
+| 指标 | OOD 基线复跑 `20261226_211835` | Phase 1 默认 `20261226_222143` | Phase 1 全开 `20261226_222717` |
+|---|---:|---:|---:|
+| 任务成功率 | 100.0% (36/36) | **100.0% (36/36)** | **100.0% (36/36)** |
+| 平均轮次 | 3.639 | 3.667 | 3.778 |
+| 平均 Token | 9,710.5 | 9,848.0 | 10,935.1 |
+| 平均耗时 | 4.640s | 4.342s | 6.631s |
+| 总耗时 (wall) | 43.297s | 41.078s | 63.641s |
+| Contract 模型调用 | 1 次 / 2.78% | 1 次 / 2.78% | 1 次 / 2.78% |
+| Health / 失败分布 | OK / 8 类全 0 | OK / 8 类全 0 | OK / 8 类全 0 |
+
+触发率与开关观测（全量 120 / 36 题）：
+- Phase 1 默认：heldout plan model 0 题（另 120 题 `disabled`）、verify 4 题（3.33%，均为 `candidate_warnings`，verdict 全 pass）、reflection 0、samples 未启用；OOD plan 0、verify 1（2.78%）。
+- Phase 1 全开（`HB_PLAN=1 HB_VERIFY=1 HB_REFLECTION=1`）：heldout plan model 115 题 + fallback 5 题、verify 4 题（warnings）、reflection 0；OOD plan model 34 题 + fallback 2 题、verify 1 题。
+- 原因：当前 `DecisionRecorder.score_task` 把两套冻结集全部判为 `simple`，所以默认按 label 触发的 Planner / Verifier / hard Best-of-N 在这些题上基本不触发；全开时 `HB_PLAN=1` 会强制每题多一次 planner 调用，heldout 总耗时约 +68%、Token 约 +9%，且输出格式/采样波动使 heldout 为 116/120，因此**默认不把全开作为基线**，保留 `HB_PLAN/HB_VERIFY/HB_REFLECTION/HB_SAMPLES/HB_MODEL_ROUTING` 独立开关。Phase 2 的新 hard 卷（有真正 medium/hard label）再验证 Planner/Verifier/Best-of-N 的实际增益。
+- 通用加固：planner 曾在一次 OOD 全开 smoke 中把加权平均算错并写进 `must_check`，导致 `o_t04` 答 22（正确 23）；已在 `PLANNER_PROMPT` 中通用禁止预计算/写入最终数值与算术结果并复跑 OOD 全开 36/36。后处理数字幻觉仍需在 Phase 2 持续观测。
 
 **评测口径（w17 / w02）**：
 - `w17` 题面明确写“只输出数字”；按题面 `27.5%` 属格式不合规，但现行 `scripts/report_metrics.py` 的 numeric 比较会剥离末尾 `%`（`_as_number`），因此 #1 的 `27.5%` 被当前 grader 判为正确。本轮按任务口径**不改 grader**（也未新增 `metrics.recheck.json`，因为 grader 未变更）；严格格式约束应以题面和 health/格式指标为准。

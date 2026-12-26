@@ -279,6 +279,24 @@ keeping strict three-field `<hb_result>`.  Old vs new:
 
 **live_web 草案状态**：`evals/live_web/` 仍为 `status: draft`、`frozen: false`，未冻结、未跑模型、不计分。`VERIFY_CHECKLIST.md` 重新生成后 24/26 条来源 URL 返回 HTTP 2xx；IMF 403、BLS ReadTimeout 两条在对应题下以 ⚠️ 标出“待主人人工打开确认/替换来源”，并记录 HTTP 状态 / 最终 URL / 错误类型 detail；待主人逐题核验后再冻结 v1。
 
+### Phase 1：Plan → Execute → Verify（2026-12-26 新 run）
+
+默认配置（不设 Phase 1 新 env，保持基线行为）与全开配置（`HB_PLAN=1 HB_VERIFY=1 HB_REFLECTION=1`）分别实跑，均写入新时间戳目录：
+
+| 集合 / 配置 | run 目录 | 成功率 | 平均轮次 | 平均 Token | 平均耗时 | 总耗时 (wall) | Contract |
+|---|---|---:|---:|---:|---:|---:|---:|
+| heldout 基线复跑 | `heldout_runs/20261226_211927` | 118/120 (98.3%) | 3.575 | 9,418.8 | 3.826s | 116.891s | 5 / 4.2% |
+| heldout Phase 1 默认 | `heldout_runs/20261226_221926` | **119/120 (99.2%)** | 3.533 | 9,296.3 | 3.878s | 117.640s | 5 / 4.17% |
+| heldout Phase 1 全开 | `heldout_runs/20261226_222242` | 116/120 (96.7%) | 3.567 | 10,134.2 | 6.363s | 197.828s | 5 / 4.17% |
+| OOD 基线复跑 | `ood_runs/20261226_211835` | 36/36 (100.0%) | 3.639 | 9,710.5 | 4.640s | 43.297s | 1 / 2.78% |
+| OOD Phase 1 默认 | `ood_runs/20261226_222143` | **36/36 (100.0%)** | 3.667 | 9,848.0 | 4.342s | 41.078s | 1 / 2.78% |
+| OOD Phase 1 全开 | `ood_runs/20261226_222717` | **36/36 (100.0%)** | 3.778 | 10,935.1 | 6.631s | 63.641s | 1 / 2.78% |
+
+- heldout 默认唯一失败 `w10`（“5 月 1 日”空格格式，`retrieval_miss`），Health 0/0/0；OOD 默认与全开 8 类失败全 0。
+- 全开 heldout 失败：`w02`（“1911 沈岚”全名）、`w15`（341.0≠328.5）、`k08`（明文被去掉空格）、`r08`（带解释的“取到红球的概率是 2/5”）；全开平均 Token +9.0%、平均耗时 +64.0%（多一次 planner 调用），不设为默认。
+- 触发统计：默认 heldout plan 0 / verify 4（warnings，全部 pass）/ reflection 0 / samples 未启用，OOD plan 0 / verify 1；全开 heldout plan model 115 + fallback 5 / verify 4 / reflection 0，OOD plan model 34 + fallback 2 / verify 1。两套冻结集当前均被 `score_task` 判为 `simple`，故 verifier 与 hard Best-of-N 的真实评测触发很少，留给 Phase 2 hard-v1 验证。
+- 通用加固：planner 曾将 `10*2+20*3+30*5` 误算为 220 并注入 plan，导致 `o_t04` 答 22；`PLANNER_PROMPT` 已通用禁止预计算/写入最终数值，修复后 OOD 默认与全开均 36/36（事故 run：`ood_runs/20261226_221016`，35/36）。
+
 **耗时口径提醒**：以上均为本地快代理成绩，**本地快代理 4.97s/题（复跑 3.83s/题）不可外推到线上**
 （线上单轮约 17s；P0-3 已加 60s 剩余预算安全阀，纯格式题不再触发契约模型调用，
 但线上总耗时与超时率需在线上代理实测）。
