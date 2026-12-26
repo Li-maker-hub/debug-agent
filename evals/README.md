@@ -342,6 +342,27 @@ python scripts/aggregate_runs.py evals/heldout_runs/20261226_224503 evals/heldou
 
 **reviewer 指标补齐**：`report_metrics.py` 输出 `phase1`（plan_sources / verify_verdicts / corrected_used / samples / routing_tiers / routed_models / model_usage_by_model）、`by_difficulty`、`by_category_difficulty`（从 answers 同目录 tasks.jsonl 读取 difficulty，可用 `--tasks` 覆盖）；`aggregate_runs.py` 支持双维度 mean±std 与 `--answers` 不稳定题清单；`run_heldout.py` 的 `score_run` 改为传整个 run 目录，后续新 run 的 `metrics.json` 自带 Phase 1 信号与 difficulty 维度。
 
+### Phase 2 收尾：hard-v1 四组消融（P0-A，2026-12-26）
+
+命令（每组独立新时间戳目录，`HB_SAMPLES=1 HB_MODEL_ROUTING=0`，实际通过本地 gateway wrapper 跑 42 题）：
+
+```powershell
+$env:HB_SAMPLES='1'; $env:HB_MODEL_ROUTING='0'
+# G1/G2/G3/G4 分别设置 HB_PLAN / HB_VERIFY / HB_REFLECTION
+python run_real_eval.py --tasks evals/hard/tasks.jsonl --answers evals/hard/answers.jsonl --runs-root evals/hard_runs
+```
+
+| 组 | 配置 | run 目录 | 成功率（总） | web / table / code / reasoning / crypto / file | 平均轮次 | 平均 Token | 总 Token | 平均耗时 | wall | plan 来源 | verify | reflection | gate 失败 |
+|---|---|---|---:|---|---:|---:|---:|---:|---:|---|---|---:|---:|
+| G1 baseline | `HB_PLAN=0 HB_VERIFY=0 HB_REFLECTION=0` | `hard_runs/20261226_230012` | **39/42 = 92.86%** | 6 / 6 / 7 / 7 / 6 / 7 (每类 /7) | 5.881 | 26,906.2 | 1,130,060 | 15.238s | 214.954s | disabled:42 | skipped 42 | 0 | 1 |
+| G2 Plan | `HB_PLAN=1 HB_VERIFY=0 HB_REFLECTION=0` | `hard_runs/20261226_230348` | **40/42 = 95.24%** | 7 / 6 / 7 / 7 / 6 / 7 | 6.429 | 32,449.2 | 1,362,868 | 19.314s | 228.297s | model:42 | skipped 42 | 0 | 0 |
+| G3 Verify | `HB_PLAN=0 HB_VERIFY=1 HB_REFLECTION=1` | `hard_runs/20261226_230737` | **37/42 = 88.10%** | 6 / 6 / 7 / 7 / 5 / 6 | 5.929 | 29,044.4 | 1,219,863 | 18.008s | 231.812s | disabled:42 | 42（pass 41 / invalid 1；corrected_used 0） | 2 | 1 |
+| G4 全开 | `HB_PLAN=1 HB_VERIFY=1 HB_REFLECTION=1` | `hard_runs/20261226_231130` | **40/42 = 95.24%** | 6 / 6 / 7 / 7 / 7 / 7 | 5.833 | 30,118.3 | 1,264,970 | 20.836s | 257.969s | model:38 / fallback:4 | 42（pass 40 / invalid 2；corrected_used 0） | 2 | 1 |
+
+- **失败题**：G1 `h_k04,h_t05,h_w05`；G2 `h_k07,h_t05`；G3 `h_f03,h_k04,h_k07,h_t05,h_w05`；G4 `h_t05,h_w05`。
+- **成本（G4 vs G1）**：总 Token **+11.94%**（+134,910）、平均耗时 **+36.7%**、wall **+20.0%**；G2 单独 Plan 平均 Token +20.6%、平均耗时 +26.7%。
+- **结论（如实）**：G4 相对 G1 仅 **+1 题（+2.38pt）**，存在单次采样波动（默认配置 run `20261226_224425` 为 38/42，G1 为 39/42）；当前 hard-v1 上 **Plan/Verify 架构增益未稳定显现**。G2 +1、G3 -2（新增 `h_f03` 失败）、G4 +1；Verifier 在 G3/G4 全部 pass/invalid，`corrected_used=0`。不把该 +1 题当作能力提升宣传。
+
 **耗时口径提醒**：以上均为本地快代理成绩，**本地快代理 4.97s/题（复跑 3.83s/题）不可外推到线上**
 （线上单轮约 17s；P0-3 已加 60s 剩余预算安全阀，纯格式题不再触发契约模型调用，
 但线上总耗时与超时率需在线上代理实测）。

@@ -218,6 +218,21 @@ OOD 对照（同为 2026-12-26 新时间戳 run，本地快代理 `--parallel 4`
 - **新增单测**：T7 归一 1 条、T8 Phase1/difficulty 指标 1 条、hard manifest 校验 1 条、双维度+不稳定题 1 条；全量 **229 tests OK**。
 - **风险/说明**：hard-v1 实测 90.5% 未落在 40–70% 目标；Phase 1 触发虽高但 `verify_corrected_used=0`（Verifier 仅 pass/invalid，未产生替换），Best-of-N/模型路由在 medium label 下不触发——Phase 3+ 若需检验这些能力，需新的 hard label 或路由专项实验。`evals/live_web/` 保持 `frozen: false` 未动；`evals/heldout/`、`evals/ood/` 未修改。
 
+### Phase 2 收尾：hard-v1 四组消融（P0-A，2026-12-26）
+
+hard-v1 冻结卷（42 题）上按 `HB_SAMPLES=1 HB_MODEL_ROUTING=0` 实跑四组消融，每组独立新时间戳目录（`run_real_eval.py --parallel 4`），组名 ↔ run 目录：
+
+| 组 | 配置 | run 目录 | 成功率（总） | web / table / code / reasoning / crypto / file | 平均轮次 | 平均 Token | 总 Token | 平均耗时 | wall | plan 来源 | verify | reflection | gate 失败 |
+|---|---|---|---:|---|---:|---:|---:|---:|---:|---|---|---:|---:|
+| G1 baseline | `HB_PLAN=0 HB_VERIFY=0 HB_REFLECTION=0` | `evals/hard_runs/20261226_230012` | **39/42 = 92.86%** | 6/7 / 6/7 / 7/7 / 7/7 / 6/7 / 7/7 | 5.881 | 26,906.2 | 1,130,060 | 15.238s | 214.954s | disabled:42 | skipped 42 | 0 | 1 |
+| G2 只开 Plan | `HB_PLAN=1 HB_VERIFY=0 HB_REFLECTION=0` | `evals/hard_runs/20261226_230348` | **40/42 = 95.24%** | 7/7 / 6/7 / 7/7 / 7/7 / 6/7 / 7/7 | 6.429 | 32,449.2 | 1,362,868 | 19.314s | 228.297s | model:42 | skipped 42 | 0 | 0 |
+| G3 只开 Verify | `HB_PLAN=0 HB_VERIFY=1 HB_REFLECTION=1` | `evals/hard_runs/20261226_230737` | **37/42 = 88.10%** | 6/7 / 6/7 / 7/7 / 7/7 / 5/7 / 6/7 | 5.929 | 29,044.4 | 1,219,863 | 18.008s | 231.812s | disabled:42 | 42（pass 41 / invalid 1；corrected_used 0） | 2 | 1 |
+| G4 全开 | `HB_PLAN=1 HB_VERIFY=1 HB_REFLECTION=1` | `evals/hard_runs/20261226_231130` | **40/42 = 95.24%** | 6/7 / 6/7 / 7/7 / 7/7 / 7/7 / 7/7 | 5.833 | 30,118.3 | 1,264,970 | 20.836s | 257.969s | model:38 / fallback:4 | 42（pass 40 / invalid 2；corrected_used 0） | 2 | 1 |
+
+- **失败题**：G1 `h_k04,h_t05,h_w05`；G2 `h_k07,h_t05`；G3 `h_f03,h_k04,h_k07,h_t05,h_w05`；G4 `h_t05,h_w05`。
+- **成本（全开 G4 vs baseline G1）**：总 Token **+11.94%**（+134,910），平均耗时 **+36.7%**，wall **+20.0%**；Plan 单独 G2 平均 Token +20.6%、平均耗时 +26.7%。
+- **结论（如实）**：G4 相对 G1 仅 **+1 题（+2.38pt）**，含单次采样波动（同卷默认基线 `20261226_224425` 为 38/42，G1 为 39/42），当前 hard-v1 上 **Plan/Verify 架构增益未稳定显现**；G2 单独 Plan +1 题，G3 单独 Verify+Reflection 反而 -2 题（新增 `h_f03` 失败），全开 40/42。Verifier 在 G3/G4 全部为 pass/invalid、`corrected_used=0`，抓错能力待 P0-C 离线诊断与 prompt 加固验证。`evals/heldout/`、`evals/ood/`、`evals/hard/` 未修改。
+
 ## Known limitations
 
 - strict 沙箱（AST/正则黑名单 + 进程内 audit hook）只用于防误操作，**不是安全边界**；真正隔离需要容器或受限用户。
