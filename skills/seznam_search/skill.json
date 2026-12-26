@@ -1,0 +1,9 @@
+{
+  "name": "seznam_search",
+  "version": "1.0",
+  "type": "provider",
+  "description": "Seznam.cz web search HTML provider; provides a second independent web index for English/European queries.",
+  "entrypoint": "provider.py:search",
+  "trusted": true,
+  "timeout": 4.5
+}

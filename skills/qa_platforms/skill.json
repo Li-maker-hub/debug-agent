@@ -1,0 +1,12 @@
+{
+  "name": "qa_platforms",
+  "version": "1.0",
+  "type": "playbook",
+  "description": "问答社区与论坛内容题：知乎、Quora、Reddit 等平台的回答者、提问、点赞与帖文信息。",
+  "prompt": "playbook.md",
+  "when_to_use": "当问题涉及知乎/Quora/Reddit 等问答平台上的回答、答主、赞同数、帖文或用户身份时。",
+  "capabilities": [
+    "问答平台", "知乎", "回答", "答主", "赞同", "赞同数", "高赞", "高赞回答", "最高赞",
+    "最热", "热门", "点赞", "用户", "作者", "博主", "粉丝", "主页", "帖子", "问答", "领域", "论坛", "Quora", "Reddit"
+  ]
+}

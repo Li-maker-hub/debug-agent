@@ -1,0 +1,10 @@
+{
+  "name": "searxng_search",
+  "version": "1.0",
+  "type": "provider",
+  "description": "Keyless metasearch provider (Yandex/Mwmbl/Wikipedia backend) with JSON API; strong for English/global queries where Baidu returns noise.",
+  "entrypoint": "provider.py:search",
+  "trusted": true,
+  "instances": ["https://searxng.world"],
+  "timeout": 9.0
+}

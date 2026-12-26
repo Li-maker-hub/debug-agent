@@ -1,0 +1,17 @@
+{
+  "name": "list_aggregation",
+  "version": "1.0",
+  "type": "playbook",
+  "description": "回答要求完整且精确的名单/集合题。",
+  "prompt": "playbook.md",
+  "when_to_use": "当问题要求列出所有符合条件的对象、给出完整集合、统计有多少个符合项或比较多个候选是否满足条件时。",
+  "capabilities": [
+    "名单",
+    "列表",
+    "集合",
+    "完整列表",
+    "枚举",
+    "筛选",
+    "多少个"
+  ]
+}
