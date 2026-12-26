@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import unicodedata
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -599,6 +601,106 @@ def detect_truncated_long_answer(
         except Exception as exc:
             log(f"detect_truncated_long_answer: 忽略 {type(exc).__name__}: {exc}")
     return ""
+
+def citations_enabled() -> bool:
+    """P0-A: HB_CITATIONS=0 disables automatic/direct-path citations."""
+    raw = os.environ.get("HB_CITATIONS", "1")
+    return str(raw).strip().lower() not in ("0", "false", "off", "no")
+
+
+def _cite_norm(text: str) -> str:
+    s = unicodedata.normalize("NFKC", str(text or "")).lower()
+    s = re.sub(r"\s+", " ", s).strip()
+    return s.strip("。.!！;；\"'“”")
+
+
+def _cite_boundary_match(needle: str, haystack: str) -> bool:
+    if not needle or not haystack:
+        return False
+    pat = r"(?<![a-z0-9])" + re.escape(needle) + r"(?![a-z0-9])"
+    return re.search(pat, haystack) is not None
+
+
+def _cite_compact(text: str) -> str:
+    return re.sub(r"\s*([,;:/|\-])\s*", r"\1", _cite_norm(text))
+
+
+def _cite_number_equiv(needle: str, haystack: str) -> bool:
+    """Conservative float equality for formatting-only differences (33.2 vs 33.20)."""
+    n = _cite_norm(needle).replace(",", "")
+    if not re.fullmatch(r"-?\d+(?:\.\d+)?%?", n):
+        return False
+    pct = n.endswith("%")
+    num_s = n.rstrip("%")
+    try:
+        val = float(num_s)
+    except ValueError:
+        return False
+    for tok in re.findall(r"-?\d+(?:\.\d+)?%?", _cite_norm(haystack).replace(",", "")):
+        if tok.endswith("%") != pct:
+            continue
+        try:
+            if abs(float(tok.rstrip("%")) - val) <= max(1e-9, abs(val) * 1e-9):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def evidence_matches_answer(answer: str, entry: Dict[str, Any]) -> bool:
+    """Return True only when an evidence entry conservatively supports the answer.
+
+    Matching is intentionally literal: normalized answer text must appear as a
+    boundary-respecting substring of the quote or source/url, or be numerically
+    equal after formatting normalization.  No fuzzy keyword guessing.
+    """
+    ans = _cite_norm(answer)
+    if not ans or len(ans) > 500:
+        return False
+    if re.fullmatch(r"(?:无法确定|不确定|未知|unable to determine|unknown)", ans):
+        return False
+    quote = _cite_norm(entry.get("quote") or "")
+    source = _cite_norm(entry.get("source") or "")
+    url = _cite_norm(entry.get("url") or "")
+    targets = [t for t in (quote, source, url) if t]
+    if not targets:
+        return False
+    variants = {ans, _cite_compact(ans)}
+    for target in targets:
+        t_variants = {target, _cite_compact(target)}
+        for needle in variants:
+            if len(needle) < 2:
+                # Single-character answers only match a standalone token.
+                if _cite_boundary_match(needle, target):
+                    return True
+                continue
+            for hay in t_variants:
+                if needle in hay and _cite_boundary_match(needle, hay):
+                    return True
+    if _cite_number_equiv(ans, quote):
+        return True
+    # Multi-token textual answers: require every significant token to appear
+    # as a standalone token in the quote (still conservative, no partial credit).
+    tokens = [t for t in re.findall(r"[a-z0-9\u4e00-\u9fff]+", ans) if len(t) >= 2]
+    if len(tokens) >= 2 and quote and len(ans) >= 5:
+        if all(_cite_boundary_match(tok, quote) for tok in tokens):
+            return True
+    return False
+
+
+def auto_cite_evidence(answer: str, entries: Sequence[Dict[str, Any]]) -> List[str]:
+    """Map a direct-path answer to supporting evidence IDs (conservative)."""
+    matched: List[str] = []
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        eid = str(entry.get("id") or "").strip()
+        if not eid or eid in matched:
+            continue
+        if evidence_matches_answer(answer, entry):
+            matched.append(eid)
+    return matched
+
 
 def submission_fallback_answer(prompt: str, contract: OutputContract, reasons: Sequence[str]) -> str:
     """Deterministic post-retry fallback. Never used for model-generated text;

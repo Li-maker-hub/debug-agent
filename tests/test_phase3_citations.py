@@ -42,6 +42,7 @@ class CitationAnswerTests(unittest.TestCase):
             "HB_SAMPLES": "1",
             "HB_MODEL_ROUTING": "0",
             "HB_EVIDENCE_STORE": "1",
+            "HB_CITATIONS": "1",
         }
         if env_extra:
             env.update(env_extra)
@@ -117,6 +118,7 @@ class CitationAnswerTests(unittest.TestCase):
                 [self._tool_msg(), final],
                 "读取 data.txt 回答文件中的单词，只输出该单词。",
                 "alpha beta zeta",
+                env_extra={"HB_CITATIONS": "0"},
             )
             self.assertEqual(answer, "zeta")
             self.assertTrue(gate["ok"], gate)

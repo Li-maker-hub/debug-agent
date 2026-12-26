@@ -34,6 +34,8 @@ from .memory import WorkingMemory
 from .answer import (
     _answers_conflict,
     _finalizer_empty_note,
+    auto_cite_evidence,
+    citations_enabled,
     clean_final_answer,
     coverage_gate_issue,
     detect_truncated_long_answer,
@@ -1389,6 +1391,26 @@ class AgentLoop:
         valid_set = {str(x) for x in valid_ids}
         valid_cited = [x for x in normalized_ids if x in valid_set]
         unknown_cited = [x for x in normalized_ids if x not in valid_set]
+        citation_source = "explicit" if valid_cited else "none"
+        # P0-A: direct research answers rarely pass through the finalizer, so
+        # citations were 0%.  Fall back to a conservative literal mapping from
+        # the answer to evidence quotes/sources; explicit IDs always win.
+        if (
+            not valid_cited
+            and citations_enabled()
+            and candidate
+            and not fallback_abstain
+            and not is_abstain_answer(candidate)
+        ):
+            try:
+                auto_ids = auto_cite_evidence(candidate, st.memory.evidence_store_entries())
+            except Exception as exc:  # pragma: no cover - defensive
+                log(f"auto citation mapping failed: {type(exc).__name__}: {exc}")
+                auto_ids = []
+            auto_valid = [x for x in auto_ids if x in valid_set]
+            if auto_valid:
+                valid_cited = auto_valid
+                citation_source = "auto"
         gate_warnings = list(gate_res.get("warnings") or [])
         if unknown_cited and "finalizer_unknown_evidence_id" not in gate_warnings:
             gate_warnings.append("finalizer_unknown_evidence_id")
@@ -1396,6 +1418,7 @@ class AgentLoop:
             gate_warnings.append("uncited_answer")
         gate_res["warnings"] = gate_warnings
         gate_res["answer_evidence_ids"] = valid_cited
+        gate_res["citation_source"] = citation_source
         total_evidence = st.memory.evidence_count()
         gate_res["evidence_coverage"] = (
             round(min(1.0, len(valid_cited) / max(1, total_evidence)), 3)
@@ -2229,6 +2252,7 @@ class AgentLoop:
             "evidence_ids": list(final_gate.get("evidence_ids") or []),
             "answer_evidence_ids": list(final_gate.get("answer_evidence_ids") or []),
             "evidence_coverage": float(final_gate.get("evidence_coverage") or 0.0),
+            "citation_source": str(final_gate.get("citation_source") or "none"),
             "unsupported_fields": list(final_gate.get("unsupported_fields") or []),
             "arrow_numeric_normalized": bool(
                 final_gate.get("arrow_numeric_normalized")
@@ -2369,6 +2393,7 @@ class AgentLoop:
                 "evidence_store_file": "evidence_store.json" if store_enabled else None,
                 "answer_evidence_ids": list(st.gate_report.get("answer_evidence_ids") or []),
                 "evidence_coverage": float(st.gate_report.get("evidence_coverage") or 0.0),
+                "citation_source": str(st.gate_report.get("citation_source") or "none"),
                 "plan": st.plan, "plan_source": st.plan_source,
                 "model_routing": st.model_routing,
                 "model_usage": aggregate_model_usage(st.llm_calls),
