@@ -3,10 +3,32 @@
   "version": "1.2",
   "type": "playbook",
   "description": "处理图片、索引图、截图、图表或附件线索：本地 OCR/图表识别辅助模块（chart.py）提取图中文字、图例与曲线高低，检索并核实图中实体。",
-  "when_to_use": "当问题包含索引图、图片、截图、附件、图表或要求看图/识图/OCR才能确定实体或线索时。",
+  "when_to_use": "Use when the prompt mentions an image, screenshot, poster, chart, or attachment, when the answer is contained in an image, or when OCR or chart inspection is needed to identify an entity or clue.",
   "capabilities": [
-    "图片", "图像", "附件", "索引图", "截图", "照片", "图表", "示意图", "影像",
-    "OCR", "识图", "看图", "视觉", "图中", "图上", "图片文字", "榜单", "折线图", "曲线", "坐标轴", "排行榜"
+    "图片",
+    "图像",
+    "附件",
+    "索引图",
+    "截图",
+    "照片",
+    "图表",
+    "示意图",
+    "影像",
+    "OCR",
+    "识图",
+    "看图",
+    "视觉",
+    "图中",
+    "图上",
+    "图片文字",
+    "榜单",
+    "折线图",
+    "曲线",
+    "坐标轴",
+    "排行榜"
   ],
-  "prompt": "playbook.md"
+  "prompt": "playbook.md",
+  "completion_criteria": "The requested value is extracted from an actually inspected image (OCR/chart/crop) or corroborated textual source, and it matches every clue in the prompt.",
+  "exit_criteria": "Answer once the candidate and requested fields are supported. If OCR remains unreadable after a better crop/larger image attempt and textual sources do not resolve it, report uncertainty with the missing clue instead of guessing.",
+  "anti_patterns": "- Do not claim image content without running OCR, chart analysis, or pixel inspection on the saved file.\n- Do not guess a blurred name/number or fabricate an entity from partial OCR.\n- Do not waste rounds OCR-ing decorative images when the HTML already states the requested value."
 }

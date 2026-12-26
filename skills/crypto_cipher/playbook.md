@@ -1,11 +1,14 @@
 # Skill: Cryptography / Classical Cipher / Encoding / Password Puzzles
 
-Use for any task involving 密码/密文/加密解密/编码/哈希/压缩包/隐写/CTF-like data.
+## when_to_use
+Use for any task involving 密码/密文/加密解密/编码/哈希/压缩包/隐写/CTF-like data, including password-protected PDF/archive or encoding puzzles.
 
-## Top rules (read before writing any solver)
+## steps
+
+### Top rules (read before writing any solver)
 
 1. **先看现成函数，再写代码**：动手前先 `import ciphers as C; print([n for n in dir(C) if not n.startswith('_')])` 看现成函数；有现成函数（`pdf_crack`/`pdf_text`/`pdf_unlock`/`zip_crack`/`hash_crack`/`aes_decrypt` 等）必须直接用，**禁止手写 RC4 / Base64 / zip 解压协议**。
-2. **拿到密码后一步解开**：`pdf_text(path, password=...)` 或 `pdf_unlock(path, candidates)` 直接提取全文；不要再手写解密逻辑。zip 密码用 `zip_crack`，哈希用 `hash_crack`。
+2. **拿到密码后一步解开（PDF 密码用 ciphers）**：PDF 密码任务找到密码后必须调用 `ciphers.pdf_text(path, password=...)` 或 `ciphers.pdf_unlock(path, candidates)` 直接提取全文，不要再手写解密逻辑或复制密码后手工解密。zip 密码用 `zip_crack`，哈希用 `hash_crack`。
 3. **能力边界**：不支持 bcrypt / rar / 7z 破解（`identify_hash` 仅识别 bcrypt 等格式，不做破解）。先确认格式；遇到不支持的格式直接说明限制，不要伪造结果。
 
 ## Core rule for local puzzles
@@ -131,3 +134,14 @@ If ciphertext looks like Base64/Base32/hex/base85 or the prompt says it was enco
 - **Strict round budget:** at most 2–3 `run_python` calls for a local puzzle, and no `web_search`, `list_files`, `dir(C)`, `inspect.getsource`, or empty Python snippets unless the prompt explicitly references an attachment. Put all decoding + solving + printing in one script.
 - If the first Python call shows a clear candidate, answer immediately in the next message without extra verification rounds.
 - If `analyze_blob` reports `likely_encrypted` with zero candidates, answer honestly that it cannot be determined instead of burning rounds on random guesses. A fabricated numeric guess is worse than an honest "无法确定".
+
+## completion_criteria
+The ciphertext/encoded payload/password-protected file is decoded by an executed helper or verified solver, the recovered value matches the question's requested plaintext/key/field, and the final answer uses the exact requested format.
+
+## exit_criteria
+Stop once the recovered answer is verified by tool execution. If the payload is genuinely under-specified, encrypted without a key, or uses an unsupported format, state that limitation honestly instead of fabricating a result.
+
+## anti_patterns
+- Do not hand-write a decoder/decryption protocol when `ciphers` already provides a helper.
+- Do not answer ciphertext, keys, or passwords from mental decoding without executing code.
+- Do not fabricate a plaintext for high-entropy data with an unknown key, and do not dump candidate lists into the final answer.

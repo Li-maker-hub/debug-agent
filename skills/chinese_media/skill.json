@@ -4,7 +4,7 @@
   "type": "playbook",
   "description": "视频与中文社交媒体内容 sourcing：平台简介、频道/作者、配乐/歌词、视频标题与描述、微博/抖音帖子与榜单等。",
   "prompt": "playbook.md",
-  "when_to_use": "当问题涉及视频平台、社交媒体帖子、频道简介、配音、配乐、歌词或抖音/B站/YouTube/微博/小红书/知乎等内容时。",
+  "when_to_use": "Questions about a video's title, description, channel/author, music/lyrics, or a post on a video/social platform.",
   "capabilities": [
     "视频简介",
     "社交媒体",
@@ -20,5 +20,8 @@
     "互动榜",
     "榜单",
     "小红书"
-  ]
+  ],
+  "completion_criteria": "The requested fact is directly stated in the official content or a verbatim source and matches the requested language/version.",
+  "exit_criteria": "Answer once the supporting snippet/fetch is found. If sources remain blocked or conflicting after varied queries/providers, use the best-supported evidence or report the source-unavailable state honestly.",
+  "anti_patterns": "- Do not retry a blocked platform repeatedly or blindly try many mirrors.\n- Do not infer a ranking from profile tags or an older post's image.\n- Do not fabricate a missing title, lyric, or attribute from an unrelated post."
 }

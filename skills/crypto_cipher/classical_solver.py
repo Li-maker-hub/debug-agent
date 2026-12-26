@@ -16,31 +16,48 @@ import time
 import zlib
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-try:
-    from ngrams_data import QUAD_DATA, TRI_DATA, WORD_DATA  # type: ignore
-except Exception:  # pragma: no cover
-    from .ngrams_data import QUAD_DATA, TRI_DATA, WORD_DATA  # type: ignore
-
 A = string.ascii_uppercase
 _IDX = {c: i for i, c in enumerate(A)}
 _WORD: Dict[str, int] = {}
-for _line in WORD_DATA.splitlines():
-    _p = _line.split()
-    if len(_p) == 2:
-        _WORD[_p[0]] = int(_p[1])
 _QUAD: Dict[str, int] = {}
-for _line in QUAD_DATA.splitlines():
-    _p = _line.split()
-    if len(_p) == 2:
-        _QUAD[_p[0]] = int(_p[1])
 _TRI: Dict[str, int] = {}
-for _line in TRI_DATA.splitlines():
-    _p = _line.split()
-    if len(_p) == 2:
-        _TRI[_p[0]] = int(_p[1])
 # Unseen n-grams should score slightly worse than the rarest observed ones.
-_QUAD_FLOOR = (min(_QUAD.values()) - 40) if _QUAD else -4400
-_TRI_FLOOR = (min(_TRI.values()) - 40) if _TRI else -3700
+_QUAD_FLOOR = -4400
+_TRI_FLOOR = -3700
+_NGRAMS_LOADED = False
+
+
+def _ensure_ngrams() -> None:
+    """Decompress and index the n-gram archive on first actual use."""
+    global _NGRAMS_LOADED, _WORD, _QUAD, _TRI, _QUAD_FLOOR, _TRI_FLOOR
+    if _NGRAMS_LOADED:
+        return
+    try:
+        from .ngrams import load_ngram_data
+    except Exception:  # pragma: no cover
+        from ngrams import load_ngram_data
+    quad_data, tri_data, word_data = load_ngram_data()
+    word: Dict[str, int] = {}
+    for line in word_data.splitlines():
+        parts = line.split()
+        if len(parts) == 2:
+            word[parts[0]] = int(parts[1])
+    quad: Dict[str, int] = {}
+    for line in quad_data.splitlines():
+        parts = line.split()
+        if len(parts) == 2:
+            quad[parts[0]] = int(parts[1])
+    tri: Dict[str, int] = {}
+    for line in tri_data.splitlines():
+        parts = line.split()
+        if len(parts) == 2:
+            tri[parts[0]] = int(parts[1])
+    _WORD = word
+    _QUAD = quad
+    _TRI = tri
+    _QUAD_FLOOR = (min(quad.values()) - 40) if quad else -4400
+    _TRI_FLOOR = (min(tri.values()) - 40) if tri else -3700
+    _NGRAMS_LOADED = True
 
 
 def _letters_only(text: str) -> str:
@@ -53,6 +70,7 @@ def english_score(text: str) -> float:
     Quadgram average log-probability (scaled) + smaller trigram/word bonuses.
     Works with or without spaces; ideal for comparing fixed-length candidates.
     """
+    _ensure_ngrams()
     s = str(text)
     letters = _letters_only(s).lower()
     n = len(letters)
@@ -98,6 +116,7 @@ def english_score(text: str) -> float:
 
 def quick_score(text: str) -> float:
     """Faster quadgram-only score for annealing inner loops."""
+    _ensure_ngrams()
     letters = _letters_only(text).lower()
     n = len(letters)
     if n < 4:
@@ -124,6 +143,7 @@ _WORDS_BY_LEN: Optional[Dict[int, List[str]]] = None
 
 def _word_pattern_candidates(pat: str, limit: int = 24) -> List[str]:
     """Dictionary words matching a lowercase pattern where '?' is a wildcard."""
+    _ensure_ngrams()
     global _WORDS_BY_LEN
     if pat in _PATTERN_CACHE:
         return _PATTERN_CACHE[pat]
@@ -144,6 +164,7 @@ def _word_pattern_candidates(pat: str, limit: int = 24) -> List[str]:
 
 def _repair_prefix_words_variants(text: str, unknown_upto: int, limit: int = 8) -> List[str]:
     """Return plausible word-dictionary repairs for corrupted leading letters."""
+    _ensure_ngrams()
     tokens = re.findall(r"[A-Za-z]+|[^A-Za-z]+", str(text))
     patterns: List[Optional[str]] = []
     letter_idx = 0
@@ -1542,6 +1563,7 @@ def analyze_blob(text: str, hint: str = "", max_candidates: int = 10) -> Dict[st
     logs: Dict[str, Any] = {}
 
     def add_cand(method: str, data: bytes, readable: Optional[Dict[str, Any]] = None):
+        _ensure_ngrams()
         r = readable or _readable_kind(data)
         if r:
             cand = {"method": method, "encoding": r["encoding"], "chinese": r["chinese"],
@@ -1696,6 +1718,7 @@ def analyze_blob(text: str, hint: str = "", max_candidates: int = 10) -> Dict[st
     # Rank readable candidates: genuine Chinese text first, then English by
     # language-model score (so real plaintext beats plausible-looking gibberish).
     def _cand_rank(c: Dict[str, Any]):
+        _ensure_ngrams()
         txt = str(c.get("text", ""))
         ch = sum(1 for x in txt if "\u4e00" <= x <= "\u9fff")
         if ch >= 3:

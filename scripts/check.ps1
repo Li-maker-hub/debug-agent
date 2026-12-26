@@ -35,6 +35,10 @@ Write-Host "[check] py_compile: ok"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Write-Host "[check] unittest: ok"
 
+& $Python (Join-Path $root "scripts/skill_lint.py")
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Write-Host "[check] skill_lint: ok"
+
 function Assert-NoGrepMatches {
     param(
         [string]$Label,
@@ -56,9 +60,15 @@ function Assert-NoGrepMatches {
 }
 
 Assert-NoGrepMatches "forbidden symbols" "choose_playbooks|_apply_web_route_budget|chosen_playbooks|route_result|require_tool_round" @(".", ":!CHANGELOG.md", ":!scripts/check.ps1")
+Assert-NoGrepMatches "SYSTEM_PROMPT entity names" "Johnson|SPFA|Bellman|parsed_count|BeautifulSoup|index\.json|cmd\.exe|downloads/" @("dsh/prompts.py")
 Assert-NoGrepMatches "README stale terms" "JevDecisionLayer|semantic_choice|select_playbooks|reroute_playbooks|research/|probe/|78 项|53/53" @("README.md")
 
-& $Python -m ruff check dsh agent.py tests
+& $Python -m ruff --version *> $null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[check] ruff is not installed. Install it with: & `"$Python`" -m pip install ruff"
+    exit 1
+}
+& $Python -m ruff check dsh agent.py tests scripts evals
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Write-Host "[check] ruff: ok"
 Write-Host "[check] all passed"

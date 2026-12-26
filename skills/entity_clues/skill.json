@@ -4,10 +4,31 @@
   "type": "playbook",
   "description": "根据多条传记或事实线索识别未知人物、地点、作品或实体。",
   "prompt": "playbook.md",
-  "when_to_use": "当问题没有直接给出名称，而是给出一组特征、经历、作品、时间或地点线索，要求推断实体身份时。",
+  "when_to_use": "The question describes an unnamed person, work, place, or other entity through several clues.",
   "capabilities": [
-    "实体识别", "线索推断", "人物", "地点", "作品", "身份", "线索", "推断",
-    "最早", "起源", "提出者", "发明者", "创始人", "学历", "毕业", "院校", "出身",
-    "经历", "背景", "传记", "人物背景"
-  ]
+    "实体识别",
+    "线索推断",
+    "人物",
+    "地点",
+    "作品",
+    "身份",
+    "线索",
+    "推断",
+    "最早",
+    "起源",
+    "提出者",
+    "发明者",
+    "创始人",
+    "学历",
+    "毕业",
+    "院校",
+    "出身",
+    "经历",
+    "背景",
+    "传记",
+    "人物背景"
+  ],
+  "completion_criteria": "A candidate satisfies every checklist clue on at least one primary source (ideally corroborated by a second independent source), and the requested attribute is explicitly supported.",
+  "exit_criteria": "Answer as soon as the candidate is verified; do not use extra rounds for polishing. Near the budget limit, give the best-supported candidate and requested attribute, or state uncertainty with the missing clue/source if no candidate is supported.",
+  "anti_patterns": "- Do not accept a candidate from memory without checking every clue against a source.\n- Do not substitute a different attribute or another candidate's facts.\n- Do not keep repeating the same generic query when results are unrelated noise."
 }

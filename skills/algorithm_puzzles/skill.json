@@ -1,0 +1,23 @@
+{
+  "name": "algorithm_puzzles",
+  "version": "1.0",
+  "type": "playbook",
+  "description": "算法、图论与重计算谜题：分析输入规模与结构，选择合适算法，在工具预算内实现、验证并输出结果。",
+  "when_to_use": "Use when a task asks for an algorithmic solution, graph/shortest-path result, combinatorial optimization, heavy search, or a computed answer that needs a verified program.",
+  "capabilities": [
+    "算法",
+    "图论",
+    "最短路",
+    "负权边",
+    "动态规划",
+    "搜索",
+    "暴力搜索",
+    "程序",
+    "计算",
+    "优化"
+  ],
+  "prompt": "playbook.md",
+  "completion_criteria": "The requested algorithm or value is computed by executed code, the solver output is verified against the prompt's stated constraints and sample/edge cases, and any required output file exists and contains the complete result.",
+  "exit_criteria": "Answer as soon as the algorithm result is verified and fits the requested output format. If the input is genuinely under-specified or the solver proves no valid result exists, report that honestly instead of guessing.",
+  "anti_patterns": "- Do not hand-wave a graph answer or return a diagnostic intermediate value (reduced-edge weight, min/max bound); if executed output conflicts with the prompt's stated constraints, diagnose input parsing (edge direction, weight reordering, duplicate edges, integer overflow) instead of bypassing the check.\n- Do not hard-code an arbitrary iteration cutoff far below the task's stated scale, and do not answer from a timed-out or non-converged run.\n- Do not leave a required script unexecuted or submit a sliced preview of a long result."
+}

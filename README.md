@@ -33,14 +33,31 @@ python agent.py --baseurl <url> --key <token> prompt "<task>"
 
 - `agent.py`：薄入口（CLI → `run_agent` → `<hb_result>`）；`agent_contract.py`、`agent_memory.py`：兼容 shim。
 - `dsh/` 核心包：`dsh/config.py`、`dsh/loop.py`、`dsh/model.py`、`dsh/decision.py`、`dsh/answer.py`、`dsh/memory.py`、`dsh/fetching.py`、`dsh/workspace.py`、`dsh/sandbox.py`、`dsh/tools.py`、`dsh/providers.py`、`dsh/skills.py`、`dsh/net.py`、`dsh/textutil.py`、`dsh/trace.py`、`dsh/prompts.py`、`dsh/agent_contract.py`。
-- `skills/`：10 个 playbook + 2 个 provider；示例：`skills/searxng_search/skill.json`、`skills/searxng_search/provider.py`、`skills/crypto_cipher/skill.json`、`skills/attachment_clues/ocr.py`、`skills/attachment_clues/rec.onnx`。
-- `tests/test_agent_core.py`、`tests/test_invariants.py`、`tests/fixtures/minimal_loop_trace.json`。
-- 入口：`dsh_agent.cmd`（调用 `agent.py`）与 `dsh_agent.exe`（由 `tools/launcher.cs` 编译的启动器）。
-- `tools/launcher.cs`、`tools/crypto_cli.cpp`、`tools/crypto_cli.exe`、`README.md`、`CHANGELOG.md`。
+- `skills/`：playbook + 2 个 provider；示例：`skills/searxng_search/skill.json`、`skills/searxng_search/provider.py`、`skills/crypto_cipher/skill.json`、`skills/attachment_clues/ocr.py`。大资产（`skills/attachment_clues/rec.onnx` 等）通过 release 资产分发，不入 git 跟踪，见下文“大资产”。
+- `tests/`：`test_agent_core.py`、`test_invariants.py`、`test_sandbox_paths.py`、`test_structured_finalizer.py`、`test_contract_model.py`、`test_report_metrics.py`、`test_skill_lint.py`、`fixtures/minimal_loop_trace.json`。
+- `evals/`：`run_eval.py` 离线回放回归套件（3 个手写 smoke case + 8 个脱敏真实 trace 冻结回放 case）、`replay_model.py` 本地 OpenAI 兼容回放服务、`heldout/` 冻结 held-out 集、`ood/` 分布外鲁棒集；详见 `evals/README.md`。
+- `scripts/`：`check.ps1` 一键检查、`skill_lint.py` playbook 五段与黑名单校验、`fetch_assets.py` 大资产校验/拉取、`report_metrics.py` 主指标/契约调用统计/失败分类与冻结 manifest 校验。
+- 入口：`dsh_agent.cmd`（调用 `agent.py`）与 `dsh_agent.exe`（由 `tools/launcher.cs` 编译的启动器，release 资产）。
+- `tools/launcher.cs`、`tools/crypto_cli.cpp`、`README.md`、`CHANGELOG.md`。
+
+## 大资产（不入 git 跟踪）
+
+以下二进制/模型资产已从 git 跟踪移除，作为 release 资产分发。克隆仓库后先拉取到对应路径并校验 SHA-256：
+
+- 检查本地资产：`python scripts/fetch_assets.py --check`
+- 拉取资产：`$env:HB_ASSET_BASE_URL="<release 资产基址>"; python scripts/fetch_assets.py --fetch`
+
+| 路径 | 用途 | 大小（字节） | SHA-256 |
+|---|---|---|---|
+| `skills/attachment_clues/rec.onnx` | 本地 OCR（PP-OCR rec 模型） | 10857958 | `48fc40f24f6d2a207a2b1091d3437eb3cc3eb6b676dc3ef9c37384005483683b` |
+| `dsh_agent.exe` | `tools/launcher.cs` 编译的 Windows 启动器 | 6144 | `d9a2838fc6110d5c98a3af29c19c501f2782d88ae3cc2e94033420ef33da0bc1` |
+| `tools/crypto_cli.exe` | `tools/crypto_cli.cpp` 编译的密码学加速器 | 318464 | `14f861b49039a68d7541a922295433555181ba56ad134b8d6d296ff686621531` |
+
+`skills/crypto_cipher/ngrams.bin.gz`（313025 字节，SHA-256 `c6e671cedb004ce2ba1e342085f3ce4be2041ce0d04e653c17ce24d3491940ad`）随仓库提供，首次调用密码评分时才解压加载。
 
 ## 运行契约与产物
 
-- 运行在 `Path.cwd()` 生成 `agent_trace.jsonl`（字段 `seq/turn/time/role/end_time`，`time` 单调不降，`end_time >= time`）、`decision_trace.jsonl`（既有 `choice/score/noul` 键名不变）和 `downloads/` 目录。
+- 运行在 `Path.cwd()` 生成 `agent_trace.jsonl`（字段 `seq/turn/time/role/end_time`，`time` 单调不降，`end_time >= time`）和 `downloads/` 目录；任务预算评估结果写入 debug summary 的 `task_score`/`gate`，不再生成日志型 `decision_trace.jsonl`。
 - 9 个工具名与入参 schema 保持不变：`web_search`、`web_fetch`、`crawl`、`run_python`、`run_command`、`read_file`、`write_file`、`list_files`、`use_skill`。
 
 | 环境变量 | 作用 |
@@ -60,7 +77,7 @@ python agent.py --baseurl <url> --key <token> prompt "<task>"
 
 每个技能位于 `skills` 下的独立子目录，并包含合法的 `skill.json`。
 
-- playbook 最小字段：`name`、`type: "playbook"`、`description`、`when_to_use`、`capabilities`、`prompt`（同目录 Markdown 文件）；模型通过 `use_skill(name)` 按需展开。示例见 `skills/crypto_cipher/skill.json`。
+- playbook 最小字段：`name`、`type: "playbook"`、`description`、`when_to_use`、`completion_criteria`、`exit_criteria`、`anti_patterns`、`capabilities`、`prompt`（同目录 Markdown 文件）；`playbook.md` 必须包含 `when_to_use`/`steps`/`completion_criteria`/`exit_criteria`/`anti_patterns` 五个非空 `## ` 段，并与 `skill.json` 对应字段一致，`python scripts/skill_lint.py` 会校验。模型通过 `use_skill(name)` 按需展开。示例见 `skills/crypto_cipher/skill.json`。
 - provider 最小字段：`type: "provider"`、`"trusted": true`、`entrypoint: "provider.py:search"`；入口须为 `skills` 目录内的 `.py` 文件且小于 512KB。接口返回 `list[dict(url,title,snippet,source)]`，参考 `skills/searxng_search/provider.py` 与 `skills/searxng_search/skill.json`。
 
 ## 测试
@@ -69,11 +86,23 @@ python agent.py --baseurl <url> --key <token> prompt "<task>"
 python -m unittest discover -s tests
 ```
 
-当前测试数：**134 = 122（`tests/test_agent_core.py`）+ 12（`tests/test_invariants.py`）**。
+当前测试数：以 `python -m unittest discover -s tests` 实跑输出为准，当前为 **166**（`tests/test_agent_core.py` + `tests/test_invariants.py` + `tests/test_sandbox_paths.py` + `tests/test_structured_finalizer.py` + `tests/test_contract_model.py` + `tests/test_report_metrics.py` + `tests/test_skill_lint.py`）。
+
+一键检查（py_compile + unittest + skill_lint + 提示词/术语门禁 + ruff）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/check.ps1
+```
+
+## 评测与指标
+
+- 离线回放回归套件：`python evals/run_eval.py`（当前 11/11 通过；包含 3 个手写 smoke case 与 8 个脱敏真实 trace 回放 case，模型输出冻结）。
+- held-out 与 OOD 集题目/答案分区冻结，先冻结再调、调完才看分，详见 `evals/heldout/README.md` 与 `evals/ood/README.md`。
+- 指标报告：`python scripts/report_metrics.py --input evals/report.json`；主指标为任务成功率 / 字段级准确率 / 拒答率 / 误拒率 / 平均轮次 / token，超时与格式错误仅作为 health 指标，失败归入 8 类（检索未召回 / 证据矛盾 / 格式错 / 门禁误杀 / 超时 / 算错 / 契约误判 / 模型拒答）。
 
 ## Known limitations
 
 - strict 沙箱（AST/正则黑名单 + 进程内 audit hook）只用于防误操作，**不是安全边界**；真正隔离需要容器或受限用户。
-- 本地 OCR：`skills/attachment_clues/ocr.py` + `skills/attachment_clues/rec.onnx`（PP-OCR rec 模型）；`skills/attachment_clues/rec.onnx` 的 SHA-256：`48fc40f24f6d2a207a2b1091d3437eb3cc3eb6b676dc3ef9c37384005483683b`。
+- 本地 OCR：`skills/attachment_clues/ocr.py` + `skills/attachment_clues/rec.onnx`（PP-OCR rec 模型，release 资产；SHA-256 见“大资产”表）。
 - 历史迭代日志中的分数、Token 与评测结论来自内部实验目录，未随本仓库提供，不可复现；详见 `CHANGELOG.md`。
-- FetchService 通过 owner 回指 ToolExecutor，债务待解。
+- 已完成依赖倒置：FetchService 通过构造注入 `(workspace, providers, net_policy, downloader)` 获得协作者，不再回指 ToolExecutor。

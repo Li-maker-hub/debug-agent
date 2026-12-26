@@ -4,9 +4,31 @@
   "type": "playbook",
   "description": "在官方文件、标准、法规、RFC、编号出版物中定位条款、日期或数值。",
   "prompt": "playbook.md",
-  "when_to_use": "当问题涉及官方文档、标准编号、法规条款、政府公告、规范或出版物的具体内容时。",
+  "when_to_use": "Use when the task concerns an official document, standard number, regulation clause, government notice, specification, or numbered publication and asks for a specific clause, date, or value.",
   "capabilities": [
-    "官方文件", "官方", "文件", "标准", "法规", "RFC", "条款", "公告", "文档", "出版物",
-    "决议", "编号", "页面", "项目", "名录", "世界遗产", "计量", "会议", "大会", "国际组织", "组织"
-  ]
+    "官方文件",
+    "官方",
+    "文件",
+    "标准",
+    "法规",
+    "RFC",
+    "条款",
+    "公告",
+    "文档",
+    "出版物",
+    "决议",
+    "编号",
+    "页面",
+    "项目",
+    "名录",
+    "世界遗产",
+    "计量",
+    "会议",
+    "大会",
+    "国际组织",
+    "组织"
+  ],
+  "completion_criteria": "The answer is quoted or directly supported by the official document (or an official mirror) and matches the requested clause, date, or value.",
+  "exit_criteria": "Stop once the requested official value is verified. If the official sources remain inaccessible after trying an official alternative, report the missing evidence rather than guessing.",
+  "anti_patterns": "- Do not answer from a search snippet when the official document is fetchable.\n- Do not confuse a table-of-contents anchor with the actual numbered clause.\n- Do not scan unrelated files or invent a value when an attachment is absent."
 }

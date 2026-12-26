@@ -4,7 +4,7 @@
   "type": "playbook",
   "description": "编程/代码任务流程：检查工作区、实现算法、编译运行、测试样例和边界、迭代调试。",
   "prompt": "playbook.md",
-  "when_to_use": "当任务要求编写、修改、调试或运行程序，或需要用代码完成算法/计算并验证结果时。",
+  "when_to_use": "Use when the task asks for code, a function/algorithm, fixing a program, or a computed result requiring scripted execution.",
   "capabilities": [
     "编程",
     "代码",
@@ -16,5 +16,8 @@
     "Python",
     "C++",
     "文件"
-  ]
+  ],
+  "completion_criteria": "The program or script runs successfully on the provided samples and edge cases, the final answer matches the exact requested format, and any requested file artifact exists and was produced by the final code.",
+  "exit_criteria": "Stop once the tested result is ready and verified. If the environment lacks a required compiler/runtime or the input is incomplete, use a permitted alternative or report the concrete blocker honestly.",
+  "anti_patterns": "- Do not write or edit code without inspecting the workspace and input contract first.\n- Do not leave a file unexecuted or claim tests passed without running them.\n- Do not rewrite the whole program blindly or add unrequested dependencies."
 }

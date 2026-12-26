@@ -4,9 +4,33 @@
   "type": "playbook",
   "description": "数据表格、排名、总数、平均值、日期、单位与表格/PDF/CSV分析。",
   "prompt": "playbook.md",
-  "when_to_use": "当任务需要读取表格或数据集、统计计算、排序排名、比较数值、单位换算或做简单数学计算时。",
+  "when_to_use": "Use when the task needs to read a table or dataset, compute statistics, sort/rank rows, compare values, convert units, or perform a simple calculation.",
   "capabilities": [
-    "表格", "排名", "统计", "计算", "数值", "平均", "总数", "排序", "单位", "数据",
-    "报告", "财务", "财报", "业绩", "金额", "美元", "人口", "万人", "CSV", "Excel", "PDF", "统计公报", "数据查询"
-  ]
+    "表格",
+    "排名",
+    "统计",
+    "计算",
+    "数值",
+    "平均",
+    "总数",
+    "排序",
+    "单位",
+    "数据",
+    "报告",
+    "财务",
+    "财报",
+    "业绩",
+    "金额",
+    "美元",
+    "人口",
+    "万人",
+    "CSV",
+    "Excel",
+    "PDF",
+    "统计公报",
+    "数据查询"
+  ],
+  "completion_criteria": "The calculation is performed by executed code on the authoritative data, the units/date bounds are verified, and the output matches the requested fields and format.",
+  "exit_criteria": "Answer as soon as the computed result is verified against the question's constraints. If the underlying table is unavailable or incomplete after verification, report the limitation instead of estimating.",
+  "anti_patterns": "- Do not eyeball sums, rankings, or counts from a large table or a single snippet.\n- Do not ignore duplicate rows, units, date bounds, or inclusive/exclusive wording.\n- Do not invent rows or columns missing from the source table."
 }

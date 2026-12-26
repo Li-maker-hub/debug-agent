@@ -4,7 +4,7 @@
   "type": "playbook",
   "description": "密码学、编码解码、古典密码、哈希/口令与受保护文件分析；附带可导入的 Python 辅助库。",
   "prompt": "playbook.md",
-  "when_to_use": "当任务给出密文、编码串、哈希、压缩包密码、隐写或需要解密/解码/验证时。",
+  "when_to_use": "Use for any task involving 密码/密文/加密解密/编码/哈希/压缩包/隐写/CTF-like data, including password-protected PDF/archive or encoding puzzles.",
   "capabilities": [
     "密码",
     "密文",
@@ -23,5 +23,8 @@
     "Caesar",
     "AES",
     "RSA"
-  ]
+  ],
+  "completion_criteria": "The ciphertext/encoded payload/password-protected file is decoded by an executed helper or verified solver, the recovered value matches the question's requested plaintext/key/field, and the final answer uses the exact requested format.",
+  "exit_criteria": "Stop once the recovered answer is verified by tool execution. If the payload is genuinely under-specified, encrypted without a key, or uses an unsupported format, state that limitation honestly instead of fabricating a result.",
+  "anti_patterns": "- Do not hand-write a decoder/decryption protocol when `ciphers` already provides a helper.\n- Do not answer ciphertext, keys, or passwords from mental decoding without executing code.\n- Do not fabricate a plaintext for high-entropy data with an unknown key, and do not dump candidate lists into the final answer."
 }

@@ -4,7 +4,7 @@
   "type": "playbook",
   "description": "回答要求完整且精确的名单/集合题。",
   "prompt": "playbook.md",
-  "when_to_use": "当问题要求列出所有符合条件的对象、给出完整集合、统计有多少个符合项或比较多个候选是否满足条件时。",
+  "when_to_use": "Use when the question asks for every qualifying object, a complete set, a count of qualifying items, or comparisons across multiple candidates.",
   "capabilities": [
     "名单",
     "列表",
@@ -13,5 +13,8 @@
     "枚举",
     "筛选",
     "多少个"
-  ]
+  ],
+  "completion_criteria": "Every qualifying item appears with its exact name and attributes, every non-qualifying item is absent, and when the prompt states a total the parsed count and fetched-page coverage account for it.",
+  "exit_criteria": "Stop once the full set is verified and the requested fields are ready. If coverage remains incomplete after batched fetching and the missing pages are unavailable, report the limitation rather than inventing a complete count.",
+  "anti_patterns": "- Do not finalize a definite number when `parsed_count` is below the prompt's stated total or crawl pages are still pending/failed.\n- Do not hand-write or guess URLs instead of copying them from prior tool output, and do not ignore `BATCH_SUMMARY` failures.\n- Do not rely on snippets for a completeness question when the authoritative full table or list is available."
 }

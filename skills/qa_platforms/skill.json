@@ -4,9 +4,33 @@
   "type": "playbook",
   "description": "问答社区与论坛内容题：知乎、Quora、Reddit 等平台的回答者、提问、点赞与帖文信息。",
   "prompt": "playbook.md",
-  "when_to_use": "当问题涉及知乎/Quora/Reddit 等问答平台上的回答、答主、赞同数、帖文或用户身份时。",
+  "when_to_use": "Questions about a Q&A/forum post, answer author, vote count, question title, or user activity on a social/Q&A platform.",
   "capabilities": [
-    "问答平台", "知乎", "回答", "答主", "赞同", "赞同数", "高赞", "高赞回答", "最高赞",
-    "最热", "热门", "点赞", "用户", "作者", "博主", "粉丝", "主页", "帖子", "问答", "领域", "论坛", "Quora", "Reddit"
-  ]
+    "问答平台",
+    "知乎",
+    "回答",
+    "答主",
+    "赞同",
+    "赞同数",
+    "高赞",
+    "高赞回答",
+    "最高赞",
+    "最热",
+    "热门",
+    "点赞",
+    "用户",
+    "作者",
+    "博主",
+    "粉丝",
+    "主页",
+    "帖子",
+    "问答",
+    "领域",
+    "论坛",
+    "Quora",
+    "Reddit"
+  ],
+  "completion_criteria": "The requested author/field is associated with the correct post by at least one credible source snippet (or corroborated source), and the format matches the contract.",
+  "exit_criteria": "Stop once the candidate is supported; never spend repeated rounds on the same blocked domain. If unsupported after exact-title/ID/mirror attempts, report uncertainty honestly.",
+  "anti_patterns": "- Do not retry a blocked platform repeatedly or fight a login wall.\n- Do not infer a top-ranked answer from a profile tag or unrelated post.\n- Do not answer with a guessed nickname when no source supports it."
 }
