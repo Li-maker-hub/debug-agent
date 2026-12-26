@@ -86,7 +86,7 @@ python agent.py --baseurl <url> --key <token> prompt "<task>"
 python -m unittest discover -s tests
 ```
 
-当前测试数：以 `python -m unittest discover -s tests` 实跑输出为准，当前为 **181**（`tests/test_agent_core.py` + `tests/test_invariants.py` + `tests/test_sandbox_paths.py` + `tests/test_structured_finalizer.py` + `tests/test_contract_model.py` + `tests/test_report_metrics.py` + `tests/test_skill_lint.py` + `tests/test_run_heldout.py`）。
+当前测试数：以 `python -m unittest discover -s tests` 实跑输出为准，当前为 **188**（`tests/test_agent_core.py` + `tests/test_invariants.py` + `tests/test_sandbox_paths.py` + `tests/test_structured_finalizer.py` + `tests/test_contract_model.py` + `tests/test_report_metrics.py` + `tests/test_skill_lint.py` + `tests/test_run_heldout.py`）。
 
 一键检查（py_compile + unittest + skill_lint + 提示词/术语门禁 + ruff）：
 
@@ -108,22 +108,23 @@ powershell -ExecutionPolicy Bypass -File scripts/check.ps1
 
 `heldout-v2` 首跑（`evals/heldout_runs/20261226_180052`，120 题，`deepseek-v4.1-flash`，本地快代理，4 并发）：
 
-| 指标 | heldout-v2 首跑 | OOD 首考（36 题） |
-|---|---:|---:|
-| 任务成功率 | 97.5% (117/120) | 97.2% (35/36) |
-| 字段级准确率 | 97.5% | 97.2% |
-| 拒答率 | 0.8% (1) | 2.8% (1) |
-| 误拒率 | 0.8% (1/120) | 2.8% (1/36) |
-| 平均轮次 | 3.592 | 3.722 |
-| 平均 Token | 9734.7 | 10011.4 |
-| 平均耗时 | 4.969s | 4.738s |
-| 总耗时 | 150.656s | 44.203s |
-| Health（超时/格式错/进程异常） | 全绿（0/0/0） | 全绿（0/0/0） |
-| 失败分布 | retrieval_miss 1、gate_false_reject 1、wrong_answer 1 | gate_false_reject 1，其余 7 类为 0 |
+| 指标 | heldout-v2 首跑 | OOD 首考（修复前） | OOD 复跑（修复后） |
+|---|---:|---:|---:|
+| 任务成功率 | 97.5% (117/120) | 97.2% (35/36) | 100.0% (36/36) |
+| 字段级准确率 | 97.5% | 97.2% | 100.0% |
+| 拒答率 | 0.8% (1) | 2.8% (1) | 0.0% (0) |
+| 误拒率 | 0.8% (1/120) | 2.8% (1/36) | 0.0% (0/36) |
+| 平均轮次 | 3.592 | 3.722 | 3.778 |
+| 平均 Token | 9734.7 | 10011.4 | 10222.4 |
+| 平均耗时 | 4.969s | 4.738s | 4.680s |
+| 总耗时 | 150.656s | 44.203s | 44.703s |
+| Health（超时/格式错/进程异常） | 全绿（0/0/0） | 全绿（0/0/0） | 全绿（0/0/0） |
+| Contract 模型调用 | 55 次 / 45.8%（重算） | 0 次 / 0.0% | 1 次 / 2.8% |
+| 失败分布 | retrieval_miss 1、gate_false_reject 1、wrong_answer 1 | gate_false_reject 1，其余 7 类为 0 | 全 0（8 类） |
 
-分项成功率：heldout-v2 为 code 20/20、crypto 19/20、file 20/20、reasoning 20/20、table 20/20、web 18/20；OOD 为 code 6/6、crypto 5/6、file 6/6、reasoning 6/6、table 6/6、web 6/6（完整分项表见 `evals/README.md`）。
+分项成功率：heldout-v2 为 code 20/20、crypto 19/20、file 20/20、reasoning 20/20、table 20/20、web 18/20；OOD 首考为 code 6/6、crypto 5/6、file 6/6、reasoning 6/6、table 6/6、web 6/6；修复后 OOD 复跑 6 类全部 6/6（完整分项表见 `evals/README.md`）。
 
-注意：以上耗时来自**本地快代理，4.97s/题不可外推到线上**（线上单轮约 17s，预算与契约调用需按线上延迟另算）；且 heldout-v2 的 web 类已改为本地镜像 HTML，heldout-v2 的 97.5% 不是真联网检索成绩，**OOD（英文/注入/干扰/镜像站）才是分布外水位**（97.2%）。
+注意：以上耗时来自**本地快代理，4.97s/题不可外推到线上**（线上单轮约 17s，预算与契约调用需按线上延迟另算）；且 heldout-v2 的 web 类已改为本地镜像 HTML，heldout-v2 的 97.5% 不是真联网检索成绩，**OOD（英文/注入/干扰/镜像站）才是分布外水位**（首考 97.2%，修复 `truncated_long_answer` 误杀与契约英文信号后复跑 36/36；OOD 仅 36 题，且 web 类仍为本地镜像，真联网通用性看 `live_web/` 草案，待主人核验冻结 v1 后再跑）。
 
 ## Known limitations
 
