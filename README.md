@@ -32,10 +32,10 @@ python agent.py --baseurl <url> --key <token> prompt "<task>"
 ## 目录结构
 
 - `agent.py`：薄入口（CLI → `run_agent` → `<hb_result>`）；`agent_contract.py`、`agent_memory.py`：兼容 shim。
-- `dsh/` 核心包：`dsh/config.py`、`dsh/loop.py`、`dsh/model.py`、`dsh/decision.py`、`dsh/answer.py`、`dsh/memory.py`、`dsh/fetching.py`、`dsh/workspace.py`、`dsh/sandbox.py`、`dsh/tools.py`、`dsh/providers.py`、`dsh/skills.py`、`dsh/net.py`、`dsh/textutil.py`、`dsh/trace.py`、`dsh/prompts.py`、`dsh/plan_verify.py`（Phase 1 规划/校验/采样/路由纯逻辑）、`dsh/agent_contract.py`。
-- `skills/`：playbook + 2 个 provider；示例：`skills/searxng_search/skill.json`、`skills/searxng_search/provider.py`、`skills/crypto_cipher/skill.json`、`skills/attachment_clues/ocr.py`。大资产（`skills/attachment_clues/rec.onnx` 等）通过 release 资产分发，不入 git 跟踪，见下文“大资产”。
-- `tests/`：`test_agent_core.py`、`test_invariants.py`、`test_sandbox_paths.py`、`test_structured_finalizer.py`、`test_contract_model.py`、`test_report_metrics.py`、`test_skill_lint.py`、`test_run_heldout.py`、`test_verify_live_web.py`、`test_aggregate_runs.py`、`test_contract_audit.py`、`test_phase1_plan_verify.py`、`test_label_distribution.py`、`fixtures/minimal_loop_trace.json`。
-- `evals/`：`run_eval.py` 离线回放回归套件（3 个手写 smoke case + 8 个脱敏真实 trace 冻结回放 case）、`run_heldout.py` 真实模型 held-out/OOD/hard runner（支持 `--repeat N` 稳定性复跑）、`replay_model.py` 本地 OpenAI 兼容回放服务、`heldout/` 冻结 held-out 集、`ood/` 分布外鲁棒集、`hard/` hard-v1 难度卷（42 题，6 类 × 7）、`live_web/` 真联网检索草案（draft，未冻结、不跑不计分，含人工核验清单）；详见 `evals/README.md`。
+- `dsh/` 核心包：`dsh/config.py`、`dsh/loop.py`、`dsh/model.py`、`dsh/decision.py`、`dsh/answer.py`、`dsh/memory.py`、`dsh/fetching.py`、`dsh/workspace.py`、`dsh/sandbox.py`、`dsh/tools.py`、`dsh/browser.py`（Phase 4 headless 浏览器工具）、`dsh/providers.py`、`dsh/skills.py`、`dsh/net.py`、`dsh/textutil.py`、`dsh/trace.py`、`dsh/prompts.py`、`dsh/plan_verify.py`（Phase 1 规划/校验/采样/路由纯逻辑）、`dsh/agent_contract.py`。
+- `skills/`：playbook + 2 个 provider；示例：`skills/searxng_search/skill.json`、`skills/searxng_search/provider.py`、`skills/crypto_cipher/skill.json`、`skills/attachment_clues/ocr.py`、`skills/attachment_clues/chart.py`（含 y 轴刻度校准与数值抽取）、`skills/attachment_clues/doc_tables.py`（PDF/CSV/XLSX 表格抽取与跨文件汇总）。大资产（`skills/attachment_clues/rec.onnx` 等）通过 release 资产分发，不入 git 跟踪，见下文“大资产”。
+- `tests/`：`test_agent_core.py`、`test_invariants.py`、`test_sandbox_paths.py`、`test_structured_finalizer.py`、`test_contract_model.py`、`test_report_metrics.py`、`test_skill_lint.py`、`test_run_heldout.py`、`test_verify_live_web.py`、`test_aggregate_runs.py`、`test_contract_audit.py`、`test_phase1_plan_verify.py`、`test_label_distribution.py`、`test_phase2_fixes.py`、`test_verifier_probe.py`、`test_phase3_evidence_store.py`、`test_phase3_citations.py`、`test_phase4_citations_verify.py`、`test_phase4_tools.py`、`fixtures/minimal_loop_trace.json`。
+- `evals/`：`run_eval.py` 离线回放回归套件（3 个手写 smoke case + 8 个脱敏真实 trace 冻结回放 case）、`run_heldout.py` 真实模型 held-out/OOD/hard runner（支持 `--repeat N` 稳定性复跑）、`replay_model.py` 本地 OpenAI 兼容回放服务、`heldout/` 冻结 held-out 集、`ood/` 分布外鲁棒集、`hard/` hard-v1 难度卷（42 题，6 类 × 7）、`hard2/` hard-v2 冻结难度卷（42 题、12 hard / 30 medium，见 `evals/hard2/README.md`）、`diagnostics/` Verifier 离线 probe 报告、`live_web/` 真联网检索草案（draft，未冻结、不跑不计分，含人工核验清单）；详见 `evals/README.md`。
 - `scripts/`：`check.ps1` 一键检查、`skill_lint.py` playbook 五段与黑名单校验、`fetch_assets.py` 大资产校验/拉取、`report_metrics.py` 主指标/契约调用统计/失败分类/Phase 1 信号/difficulty×category 双维度与冻结 manifest 校验（支持 `--verify-manifest <dir>`）、`verify_live_web.py` live_web 草案结构与来源可达性核验清单生成（`detail` 记录 HTTP 状态/最终 URL/错误类型，非 2xx 标 ⚠️）、`aggregate_runs.py` 多 run 均值/标准差聚合（含双维度与 `--answers` 不稳定题清单）、`label_distribution.py` score_task label 分布统计、`contract_audit.py` fallback 契约信号只读审计。
 - 入口：`dsh_agent.cmd`（调用 `agent.py`）与 `dsh_agent.exe`（由 `tools/launcher.cs` 编译的启动器，release 资产）。
 - `tools/launcher.cs`、`tools/crypto_cli.cpp`、`README.md`、`CHANGELOG.md`。
@@ -58,7 +58,7 @@ python agent.py --baseurl <url> --key <token> prompt "<task>"
 ## 运行契约与产物
 
 - 运行在 `Path.cwd()` 生成 `agent_trace.jsonl`（字段 `seq/turn/time/role/end_time`，`time` 单调不降，`end_time >= time`）和 `downloads/` 目录；任务预算评估结果写入 debug summary 的 `task_score`/`gate`，不再生成日志型 `decision_trace.jsonl`。
-- 9 个工具名与入参 schema 保持不变：`web_search`、`web_fetch`、`crawl`、`run_python`、`run_command`、`read_file`、`write_file`、`list_files`、`use_skill`。
+- 12 个工具（Phase 4 新增 `apply_patch`、`browser`）：`web_search`、`web_fetch`、`crawl`、`web_links`、`run_python`、`run_command`、`read_file`、`write_file`、`list_files`、`use_skill`、`apply_patch`、`browser`。`apply_patch` 支持 unified diff 或 `path`+`old`+`new`、`dry_run`、失败/冲突原子回滚并返回命中行号；`browser`（Playwright headless）支持 `open/click/type/scroll/extract/close`，复用 `net.py` 的 SSRF 私网校验并限制超时/HTML 大小，HTML 与截图落盘 `downloads/`，缺少 Playwright/浏览器时返回 `ERROR: browser unavailable`（不崩不重试）。
 
 | 环境变量 | 作用 |
 |---|---|
@@ -79,6 +79,11 @@ python agent.py --baseurl <url> --key <token> prompt "<task>"
 | `HB_MODEL_SMALL` / `HB_MODEL_LARGE` | 路由开启时 simple→small、hard→large，未设则沿用基础模型 |
 | `HB_ROUTED_HARD_ROUND_BONUS` / `HB_ROUTED_HARD_TIME_BONUS` | 路由开启且 hard 档时追加轮次/时间预算（默认 2 轮 / 20s） |
 | `HB_REFLECTION` / `HB_REFLECTION_MAX_ATTEMPTS` | Phase 1 Reflection 修订重试（默认开启，最多 2 次；`0` 保留旧单次 gate retry） |
+| `HB_EVIDENCE_STORE` | Phase 3 Evidence Store：默认开，`0` 回退旧 digest/旧编号行为 |
+| `HB_CITATIONS` | T10 引用作答与自动证据映射：默认开，`0` 关闭（`cited_evidence_rate` 回退为仅结构化输出引用） |
+| `HB_BROWSER` | Phase 4 `browser` 工具开关：默认开，`0` 返回 `ERROR: browser unavailable: browser tool disabled by HB_BROWSER=0` |
+| `HB_BROWSER_EXECUTABLE` | 可选，指定 Chromium/Chrome 可执行文件（否则自动探测本地 ms-playwright/系统 Chrome） |
+| `HB_APPLY_PATCH` | Phase 4 `apply_patch` 工具开关：默认开，`0` 返回 `ERROR: apply_patch disabled by HB_APPLY_PATCH=0` |
 
 ## 写一个技能
 
@@ -93,7 +98,7 @@ python agent.py --baseurl <url> --key <token> prompt "<task>"
 python -m unittest discover -s tests
 ```
 
-当前测试数：以 `python -m unittest discover -s tests` 实跑输出为准，当前为 **248**（`tests/test_agent_core.py` + `tests/test_invariants.py` + `tests/test_sandbox_paths.py` + `tests/test_structured_finalizer.py` + `tests/test_contract_model.py` + `tests/test_report_metrics.py` + `tests/test_skill_lint.py` + `tests/test_run_heldout.py` + `tests/test_verify_live_web.py` + `tests/test_aggregate_runs.py` + `tests/test_contract_audit.py` + `tests/test_phase1_plan_verify.py` + `tests/test_label_distribution.py` + `tests/test_phase2_fixes.py` + `tests/test_verifier_probe.py` + `tests/test_phase3_evidence_store.py` + `tests/test_phase3_citations.py`）。
+当前测试数：以 `python -m unittest discover -s tests` 实跑输出为准，当前为 **269**（`tests/test_agent_core.py` + `tests/test_invariants.py` + `tests/test_sandbox_paths.py` + `tests/test_structured_finalizer.py` + `tests/test_contract_model.py` + `tests/test_report_metrics.py` + `tests/test_skill_lint.py` + `tests/test_run_heldout.py` + `tests/test_verify_live_web.py` + `tests/test_aggregate_runs.py` + `tests/test_contract_audit.py` + `tests/test_phase1_plan_verify.py` + `tests/test_label_distribution.py` + `tests/test_phase2_fixes.py` + `tests/test_verifier_probe.py` + `tests/test_phase3_evidence_store.py` + `tests/test_phase3_citations.py` + `tests/test_phase4_citations_verify.py` + `tests/test_phase4_tools.py`）。
 
 一键检查（py_compile + unittest + skill_lint + 提示词/术语门禁 + ruff）：
 
@@ -271,6 +276,47 @@ hard-v1 冻结卷（42 题）上按 `HB_SAMPLES=1 HB_MODEL_ROUTING=0` 实跑四�
 | OOD | `evals/ood_runs/20261226_233932` | **36/36 = 100%** | 3.639 | 9,791.5 / 352,494 | 4.135s / 38.672s | 0 / 36 / 0.0% / 0.0% | 55 / 43 |
 
 - **不回归结论**：heldout 本 run 118/120 位于既有均值 118.5±2.12（97.5%–100%）区间内；OOD 36/36 为既有均值 35.5±0.71 的上界，均未回归。**引用率如实说明**：默认 heldout/OOD 全量 `cited_evidence_rate=0.0%`、`uncited_answers` 等于任务数（120 / 36），gate 均仅记 `uncited_answer` 警告且答对；原因是两套题默认走 research 直接作答路径（heldout summary 中 `structured_finalizer=false` 120/120、`finalizer_calls=0`），未触发 finalizer 引用要求，模型也未在尾部自发加 `[EVIDENCE: ...]` 标记。引用闭环目前由结构化/尾部标记单测与端到端单测验证；要提升默认引用率需后续把引用要求推广到 research 直答路径或启用结构化 finalizer，本轮未做。
+
+### Phase 3 收尾：引用闭环、Verifier 加固与 hard-v2（P0-A/P0-B/P0-C，2026-12-26/27）
+
+**P0-A T10 引用真正生效（`d7751b2`）**：
+- 采用方案 a（gate 层自动映射，不强制 medium/hard 走 finalizer）：直答路径保持原输出格式与零额外模型调用，避免 finalizer 引入格式漂移/成本。`dsh/answer.py` 新增 `citations_enabled()`（`HB_CITATIONS` 默认开，`0/false/off/no` 关闭）与保守的 `evidence_matches_answer` / `auto_cite_evidence`：答案归一化后须在证据 `quote/source/url` 中按词边界完整出现（标点压缩变体、数值仅格式差异如 `33.2` vs `33.20` 视为相等；多 token 文本须全部 token 独立出现；拒答类答案不映射）。显式引用（结构化 `evidence_ids` / 尾部 `[EVIDENCE: ...]`）优先于自动映射；`gate_report.citation_source` 记 `explicit|auto|none`。
+- 单测：`tests/test_phase4_citations_verify.py` 覆盖自动映射命中/不命中/结构化路径/开关关闭（及后续 P0-B 的 verifier 加固测试），全量单测通过。
+
+| 集合 | run 目录 | 成功率 | 平均轮次 | 平均 Token / 总 Token | 平均耗时 / wall | cited / uncited / rate / avg coverage |
+|---|---|---:|---:|---:|---:|---|
+| heldout-v2 | `evals/heldout_runs/20261226_235506` | **118/120 = 98.33%** | 3.608 | 9,610.8 / 1,153,299 | 3.841s / 117.734s | 90 / 30 / **75.0%** / 0.7083 |
+| OOD | `evals/ood_runs/20261226_235706` | **36/36 = 100%** | 3.611 | 9,696.2 / 349,063 | 4.417s / 43.0s | 27 / 9 / **75.0%** / 0.7014 |
+
+- 两套集合引用率均达 **75.0%（≥50% 目标）**，成功率不回归（heldout ≥118/120、OOD ≥35/36）。`report_metrics.py` 正确输出 `cited_answers/uncited_answers/cited_evidence_rate/avg_evidence_coverage` 与 `citations` 表。
+
+**P0-B Verifier 专项加固 + h_k02 类防护（`db961a5`）**：
+- `VERIFIER_PROMPT` 升级为 `verifier_v5` fail-closed 机械门禁：S1 证据含 `…`/`metadata only`/`full text not stored` → 必须 revise；S2 digest 含 `False`/`mismatch`/`stderr`/`Traceback`/error → 必须 revise；S3 候选为 tool error/沙箱拒绝且证据有答案 → revise；S4 纯数字/大小写/单词间单空格等格式不符 → revise；S5 数值/日期/单位须按证据 raw rows 重算并写出算式，任何不一致 → revise；禁止手算 base64/cipher，输出仍严格 JSON。
+- 空 raw/非法 JSON 同 prompt 重试 1 次（`max_tokens` 1024→4096，支持 `reasoning_content` 回退）；剩余 wall <8s 时 verify 直接跳过并记 `verdict=skipped_budget`；`dsh/answer.py` 新增 `answer_is_tool_error`，gate 前检测候选是否等于/包含最近一条 `ok=false` 工具输出去空白前 60 字符 → `answer_is_tool_error` 走重答/reflection，不提交沙箱拦截/报错文本。
+- `scripts/verifier_probe.py` v5 复测（`evals/diagnostics/verifier_probe_v5_20261227.md`，run-dir 基线 `evals/hard_runs/20261226_224425` 的 4 个失败题）：**4/4 revise**（前版 v1 1/4、v4d 2/4）：h_w05 revise(corrected_used=True，`172→156`)、h_t05 revise（S1 证据截断）、h_k04 revise（E6 `False` 矛盾检查，不再空 raw）、h_k07 revise（stderr traceback 触犯 S2）。
+- hard-v1 全量复跑（新目录 `evals/hard_runs/20261227_001021`）：**38/42 = 90.48%**，平均轮次 7.476，平均 Token 42,258.5，总 Token 1,774,858，平均耗时 30.222s；verify 触发 42（pass 25 / revise 16 / skipped_budget 1 / error 0 / invalid 0），**corrected_used=2**；失败 h_f03、h_k02、h_k04、h_t05；相对上一轮 `20261226_232724`（39/42）为 -1 题（h_f03 波动），但 verify 修订显著增多、无 error/invalid，h_k02 verify 不再撞预算（记 revise）。不把该波动当能力提升或回退。
+- 单测：`tests/test_phase4_citations_verify.py::ToolErrorVerifierHardeningTests`（沙箱报错复制、gate 拒绝走 finalizer 恢复、<8s `skipped_budget`、非法 JSON 重试 max_tokens=2048/4096）与 `tests/test_verifier_probe.py` 重试单测；全量 258 tests OK。
+
+**P0-C hard-v2（冻结卷 `evals/hard2/`）**：
+- 草稿 `evals/hard2_draft/` 42 题（6 类×7，每题在原 hard-v1 基底上加 `_audit/_seal/_layer` 多阶段复核：数值审计规则、F2 归档格式校验位、S2 五步封签、二次加密层、code 类多文件 `tests/`、web 反注入与复核页）。`label_distribution.py evals/hard2_draft --min-medium-hard 0.5`：**simple 0 / medium 30 (71.4%) / hard 12 (28.6%)**，每类恰好 2 hard，满足 **hard ≥12**。
+- 难度校准（G1 baseline，最多 2 轮上限）：
+
+| 轮次 | 草稿状态 | run 目录 | 成功率 | 平均轮次 | 平均 Token / 总 Token | 平均耗时 | 失败题 |
+|---|---|---|---:|---:|---:|---:|---|
+| 校准 1 | 审计/格式/加密层（无 S2 封签） | `evals/hard2_draft_runs/20261227_002052` | **38/42 = 90.48%** | 8.86 | 52,139.5 / 2,189,860 | 22.79s | h2_t05,h2_k02,h2_k04,h2_k06 |
+| 校准 2 | 加 S2 封签+跨语言 helper+长题面 | `evals/hard2_draft_runs/20261227_002701` | **37/42 = 88.10%** | 19.62 | 174,103.3 / 7,312,338 | 52.51s | h2_w03,h2_w06,h2_k02,h2_k04,h2_k06 |
+
+- **水位如实说明**：两轮均 **>80%**（未落入 60–75% 目标）；按任务书“最多 2 轮”上限停止加难并冻结为 `evals/hard2/`，不宣称难度达标。难度确实提高（平均轮次 8.86→19.62、Token 52.1k→174.1k、耗时 22.79→52.51s），但成功率仅 90.48%→88.10%；仍保留 12 道 hard 以触发 Best-of-N/模型路由。
+- 冻结产物：`evals/hard2/{tasks.jsonl,answers.jsonl,draft_answers.md,label_distribution.json,manifest.json,README.md}`；`manifest.json` 记 `frozen_at: 2026-12-27`、`version: 2.0.0`、counts 与 sha256：tasks `555a9bcac04750f7035abe3c10fe6d5b3c8525b72618ba9fcd4cd27145f17174`、answers `880762937ed08474a90e51902cf8e09cc22cc53bab3fcac743a34ca21ad0d952`、draft_answers `100ae3ede720dc261cb52979e3815ebfb59ad6bebfa3b9c9fe7ad745eba9e765`；`report_metrics.py --verify-manifest evals/hard2` 校验 ok。冻结后不再改题（改题只能另起 hard-v3）。
+- **六组 A/B（G1–G6 × `--repeat 2`，本轮未完成，如实记录阻塞）**：计划在 `evals/hard2_runs/` 依次跑 G1 baseline、G2 只 Plan、G3 只 Verify、G4 全开、G5=G4+`HB_SAMPLES=3`、G6=G5+`HB_MODEL_ROUTING=1`（`HB_MODEL_LARGE` 未设时回退 base 模型），每组新时间戳目录。实际执行时本地 Agent2API 网关的 qwenwork 上游出现 `HTTP 429 routing_cooldown`（每次约 10 分钟冷却窗口）：G1 首次重复（`hard2_runs/20261227_004144`）在 00:48 遇冷却中断，仅 19/42=45.24%；第二次重复（`20261227_004959`）及后续批次几乎全部 `model_unavailable`（0/42，每任务 0–1.4 轮）。随后 qwenwork 两个账号积分余额快速耗尽（单题 h2_c01 155,680 tokens 耗约 1.27 credits；余额从约 18 credits 降至约 3 credits，上游统一返回“余额或积分不足”HTTP 402，网关日志 01:08:35 显示 qwenwork 两个账号均失败）。上述受 429/402 污染的目录已全部判定无效并清理，未产出可用的六组对比表与“哪组最优/值不值”结论；不以无效样本充数。已冻结的 G1 草稿两轮校准水位（37–38/42）见上表，待网关配额恢复/充值后按同一脚本与开关重跑六组。
+
+### Phase 4：工具面扩张（T11–T13，P0-D，2026-12-27）
+
+- **T11 `browser`**（`dsh/browser.py`、`dsh/tools.py`、`dsh/config.py`）：Playwright headless 工具，动作 `open(url, wait_ms, screenshot)`（保存 HTML 与全页截图到 `downloads/` 并返回 title/路径/可见文本）、`click(selector)`、`type(selector,text[,submit])`、`scroll(delta_y)`、`extract(selector)`、`close`。初始 URL 与页内所有 http(s) 子请求都经 `net.is_private_host` SSRF 私网校验（route 拦截）；仅额外允许 `data:text/html` 与工作区内 `file://` fixture；导航 20s、动作 8s、wait≤10s、HTML 截断 2,000,000 字符。缺 Playwright 包/浏览器二进制时返回 `ERROR: browser unavailable ...`，不崩不重试；`HB_BROWSER=0` 可一键关闭；`HB_BROWSER_EXECUTABLE` 可指定 Chromium（本机实测用已有 ms-playwright chromium-1243 + pip 安装 playwright 1.66.1 可用）。
+- **T12 `apply_patch` + repo 工程流程**（`dsh/workspace.py`、`dsh/tools.py`、`skills/programming_solver/`）：支持 unified diff（`patch`，多文件/多 hunk）与 `path`+`old`+`new` 片段替换，`dry_run` 预演，返回命中行号；任何冲突/上下文缺失/多处歧义都在内存校验后整体报错（`ERROR: patch failed, no files changed (rolled back)`），不会落盘半截修改；`HB_APPLY_PATCH=0` 关闭。`programming_solver` playbook 增补“读 README/源码→先跑失败测试→定位→`apply_patch`（先 dry_run）→重跑全量测试→运行入口验证”流程（五段 schema 过 `skill_lint`）。hard-v2 code 类 7 题均为多文件 repo + `tests/` + 测试命令（满足 2–3 个多文件 repo 修复任务）。
+- **T13 文档深度**（`skills/attachment_clues/doc_tables.py`、`chart.py`、`attachment_clues`/`table_ranking`/`web_research` playbook）：`doc_tables.pdf_tables` 优先 pdfplumber，缺库时用 pypdf 文本坐标聚类重建行列并标注 `mode=pypdf-coords`，两者都缺时返回 `plain-text-fallback` 提示；`doc_tables.cross_summarize` 支持多 CSV/XLSX（stdlib zip+xml 解析多 sheet）逐文件行数/数值列 sum/mean/min/max 与按 key 的 shared/only/duplicates 汇总；`chart.analyze_chart` 增加 y 轴刻度 OCR 校准（`y_value_calibration`/`y_values_est`/`extrema`）并提供 `extract_chart_numbers()` 结构化输出。`requirements.txt` 记录 `playwright==1.66.1`、`greenlet==3.5.6`、`pypdf==7.4.2` 与降级说明（pdfplumber 为可选未装）。
+- 单测：`tests/test_phase4_tools.py` 11 条——工具 schema 注册；browser 私网/本地文件越界拦截、缺库/开关关闭优雅降级、`data:text/html` 端到端 open/click/extract/type/scroll/close 与 HTML/截图落盘、工作区 file fixture；apply_patch dry_run/命中行号、多文件冲突原子回滚/歧义/缺失不落盘、unified diff 修复后 `python -m unittest discover -s tests` 由失败转通过、开关关闭；doc_tables 多 CSV+XLSX 交叉汇总/pypdf PDF 表格/缺库降级提示、chart 刻度校准与数值/极值抽取。全量 **269 tests OK**，PS5.1 `scripts/check.ps1` all passed，`skill_lint` 11 playbooks 0 errors。
+- **P0-D 后收尾模型回归（阻塞，未取得有效新数字）**：默认配置重跑 OOD / heldout 时，本地网关 qwenwork 上游先返回 `routing_cooldown`，随后两账号积分耗尽返回 HTTP 402“余额或积分不足”（OOD 尝试 `ood_runs/20261227_005739` 16/36 与 `20261227_010832` 3/36 均为限流/欠费污染样本，已删除，不充作结果）。P0-D 之后**没有**新的有效 heldout/OOD 回归数字；最新有效全量仍为 P0-A 的 heldout `20261226_235506`（118/120 = 98.33%）与 OOD `20261226_235706`（36/36 = 100%）。P0-D 不改动 default 路径行为且 `HB_BROWSER`/`HB_APPLY_PATCH` 默认仅新增未触发的工具，但“不回归”仍需在配额恢复后以新目录实测确认，本报告不把旧数字当作 P0-D 后回归结论。
 
 ## Known limitations
 
