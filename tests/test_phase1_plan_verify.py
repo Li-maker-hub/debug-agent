@@ -101,6 +101,66 @@ class PlannerTests(Phase1Base):
         self.assertEqual(summary["plan_source"], "model")
         self.assertTrue(any(e.get("role") == "plan" and e.get("source") == "model" for e in events))
 
+    def test_numeric_guardrail_drops_arithmetic_claims_but_keeps_safe_items(self):
+        plan = {
+            "fields": ["加权平均分"],
+            "risks": ["单位换算"],
+            "verification": {
+                "how": "核对来源并重算",
+                "must_check": [
+                    "10*2 + 20*3 + 30*5 = 230",
+                    "Result equals 23",
+                    "核对题目要求的输出格式",
+                ],
+            },
+        }
+        cleaned, dropped = pv.apply_plan_numeric_guardrail(plan)
+        self.assertIsNotNone(cleaned)
+        self.assertEqual(cleaned["fields"], ["加权平均分"])
+        self.assertEqual(cleaned["risks"], ["单位换算"])
+        self.assertEqual(
+            cleaned["verification"]["must_check"], ["核对题目要求的输出格式"],
+        )
+        self.assertEqual(len(dropped), 2)
+        self.assertTrue(any("230" in item for item in dropped))
+
+        rejected, dropped2 = pv.apply_plan_numeric_guardrail({
+            "fields": ["总数 = 42"],
+            "risks": [],
+            "verification": {"how": "直接输出结果 42", "must_check": ["合计为 42"]},
+        })
+        self.assertIsNone(rejected)
+        self.assertEqual(len(dropped2), 3)
+
+    def test_numeric_guardrail_filters_plan_before_system_injection(self):
+        plan = {
+            "fields": ["计算结果"],
+            "risks": ["可能有陷阱"],
+            "verification": {
+                "how": "重算并核对",
+                "must_check": ["10*2+20*3+30*5=230", "核对单位与输出格式"],
+            },
+        }
+
+        def fake_call(n, *_args):
+            if n == 1:
+                return {"content": json.dumps(plan, ensure_ascii=False), "tool_calls": []}
+            return {"content": "3", "tool_calls": []}
+
+        answer, _out, _trace, gate, summary, calls, events = self._run(
+            "请直接回答：1+2 的结果，只输出数字。", fake_call,
+            env={"HB_PLAN": "1", "HB_SAMPLES": "1", "HB_VERIFY": "0"},
+        )
+        self.assertEqual(answer, "3")
+        system_text = calls[1]["messages"][0]["content"]
+        self.assertIn("核对单位与输出格式", system_text)
+        self.assertNotIn("230", system_text)
+        self.assertEqual(
+            summary["plan"]["verification"]["must_check"], ["核对单位与输出格式"],
+        )
+        plan_events = [e for e in events if e.get("role") == "plan"]
+        self.assertTrue(any(e.get("guardrail_dropped") for e in plan_events))
+
     def test_invalid_plan_json_does_not_block_research(self):
         def fake_call(n, *_args):
             if n == 1:

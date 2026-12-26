@@ -65,6 +65,7 @@ from .prompts import (
 )
 from .plan_verify import (
     aggregate_model_usage,
+    apply_plan_numeric_guardrail,
     build_revision_plan,
     format_plan_block,
     majority_choice,
@@ -644,19 +645,36 @@ class AgentLoop:
             st.trace.add("plan", source="fallback", error="model_error", tier=label)
             return
         parsed = parse_plan_response(str(msg.get("content") or ""))
+        if parsed:
+            parsed, guardrail_dropped = apply_plan_numeric_guardrail(parsed)
+        else:
+            guardrail_dropped = []
         if not parsed:
             st.plan = None
             st.plan_source = "fallback"
             st.plan_block = ""
-            log("planner returned invalid JSON; continuing without plan")
-            st.trace.add("plan", source="fallback", error="invalid_json", tier=label)
+            err = "numeric_guardrail" if guardrail_dropped else "invalid_json"
+            log(
+                "planner rejected after numeric guardrail; continuing without plan"
+                if guardrail_dropped else
+                "planner returned invalid JSON; continuing without plan"
+            )
+            st.trace.add("plan", source="fallback", error=err, tier=label,
+                         guardrail_dropped=guardrail_dropped[:12])
             return
         st.plan = parsed
         st.plan_source = "model"
         st.plan_block = format_plan_block(parsed)
         if st.messages:
             st.messages[0]["content"] = self._system_with_plan(st.messages[0]["content"])
-        st.trace.add("plan", source="model", plan=parsed, block=st.plan_block, tier=label)
+        trace_payload = {"source": "model", "plan": parsed, "block": st.plan_block, "tier": label}
+        if guardrail_dropped:
+            trace_payload["guardrail_dropped"] = guardrail_dropped[:12]
+            log(
+                "planner numeric guardrail dropped "
+                f"{len(guardrail_dropped)} item(s) before injection"
+            )
+        st.trace.add("plan", **trace_payload)
         log(f"task_plan_source=model fields={parsed.get('fields')} block_chars={len(st.plan_block)}")
 
     def _candidate_warnings(self, candidate: str) -> List[str]:

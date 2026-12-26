@@ -176,6 +176,65 @@ def parse_plan_response(raw: str) -> Optional[Dict[str, Any]]:
     }
 
 
+_PLAN_NUMERIC_CLAIM_RE = re.compile(
+    r"(?:"
+    r"\d[\d,.]*\s*[+\-*/×÷^]\s*\d[\d,.]*[^;\n]{0,40}?(?:=|≈|等于|结果|result|equals?)"
+    r"|(?:=|≈)\s*[-+]?\d"
+    r"|(?:结果|result|equals?|等于|合计|总计|total|sum)\s*(?:是|为|is|=|:)?\s*[-+]?\d"
+    r")",
+    re.I,
+)
+
+
+def plan_item_has_numeric_claim(text: Any) -> bool:
+    """True when a planner item asserts an unverified calculated numeric result."""
+    return bool(_PLAN_NUMERIC_CLAIM_RE.search(str(text or "")))
+
+
+def apply_plan_numeric_guardrail(
+    plan: Dict[str, Any],
+) -> Tuple[Optional[Dict[str, Any]], List[str]]:
+    """Drop planner items that state arithmetic/computed numeric results.
+
+    The planner runs before any tools or source reading; a pre-computed value
+    in the injected plan can anchor the research phase to a hallucinated
+    number.  Safe items are kept; if no field survives, the plan is rejected
+    and the loop falls back to no plan.
+    """
+    if not isinstance(plan, dict):
+        return None, []
+    verification = plan.get("verification") if isinstance(plan.get("verification"), dict) else {}
+    dropped: List[str] = []
+
+    def _clean_list(items: Any, label: str, limit: int) -> List[str]:
+        kept: List[str] = []
+        for item in items or []:
+            text = str(item).strip()
+            if not text:
+                continue
+            if plan_item_has_numeric_claim(text):
+                dropped.append(f"{label}: {text}")
+                continue
+            kept.append(text)
+        return kept[:limit]
+
+    fields = _clean_list(plan.get("fields"), "fields", 12)
+    risks = _clean_list(plan.get("risks"), "risks", 3)
+    how = str(verification.get("how") or "").strip()
+    if how and plan_item_has_numeric_claim(how):
+        dropped.append(f"verification.how: {how}")
+        how = ""
+    must_check = _clean_list(verification.get("must_check"), "verification.must_check", 12)
+    if not fields:
+        return None, dropped
+    cleaned = {
+        "fields": fields,
+        "risks": risks,
+        "verification": {"how": how, "must_check": must_check},
+    }
+    return cleaned, dropped
+
+
 def format_plan_block(plan: Optional[Dict[str, Any]], max_tokens: int = 300) -> str:
     if not plan:
         return ""
