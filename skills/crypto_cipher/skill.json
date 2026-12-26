@@ -4,7 +4,6 @@
   "type": "playbook",
   "description": "密码学、编码解码、古典密码、哈希/口令与受保护文件分析；附带可导入的 Python 辅助库。",
   "prompt": "playbook.md",
-  "require_tool_round": true,
   "when_to_use": "当任务给出密文、编码串、哈希、压缩包密码、隐写或需要解密/解码/验证时。",
   "capabilities": [
     "密码",

@@ -4,6 +4,7 @@
 
 ## 重构记录
 
+- 移除 require_tool_round 字段：自动路由删除后不再生效，密码类关键词由 task_requires_tool 兜底。
 - 重构后测试：134 run / 134 通过（test_agent_core.py 122 + test_invariants.py 12；开工前基线 HEAD 534696a）。
 - 2026-12-26: 加固 list_files（os.walk+scandir 2s/5000 文件/300 行预算）、run_python/run_command（120s 上限 + 省略 timeout 超时自动重试一次）、输出契约与 final_gate 答案模式抽取（final_gate rewrite 日志）、strict sandbox 工作区 .py 导入扫描 + 子进程 audit hook（socket/subprocess/multiprocessing），并调整轮次预算（medium 14 / web_research/multi_site 16，最后 2 步新证据 +6、撞 cap 保留 1 步收尾）。
 
