@@ -85,6 +85,54 @@ class AggregateRunsTests(unittest.TestCase):
             self.assertIn("mean ± std", stdout.getvalue())
             self.assertIn("category", stdout.getvalue())
 
+    def test_category_difficulty_and_unstable_tasks(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            answers = root / "answers.jsonl"
+            answers.write_text(
+                "\n".join([
+                    json.dumps({"id": "t1", "category": "web", "answer": "A", "grader": "exact"}),
+                    json.dumps({"id": "t2", "category": "web", "answer": "B", "grader": "exact"}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            runs = []
+            for name, a1, a2 in [("r1", "A", "B"), ("r2", "A", "wrong")]:
+                run_dir = root / name
+                run_dir.mkdir(parents=True)
+                metrics = {
+                    "n": 2,
+                    "primary": {"task_success_rate": 0.5, "task_successes": 1},
+                    "by_category": {"web": {"n": 2, "task_success_rate": 0.5}},
+                    "by_category_difficulty": {
+                        "web": {"hard": {"n": 2, "task_success_rate": 0.5}},
+                    },
+                }
+                (run_dir / "metrics.json").write_text(json.dumps(metrics), encoding="utf-8")
+                (run_dir / "predictions.jsonl").write_text(
+                    json.dumps({"id": "t1", "answer": a1}) + "\n" +
+                    json.dumps({"id": "t2", "answer": a2}) + "\n",
+                    encoding="utf-8",
+                )
+                runs.append(run_dir)
+            unstable = agg.find_unstable_tasks(runs, answers)
+            self.assertEqual([u["id"] for u in unstable], ["t2"])
+            self.assertEqual(unstable[0]["results"], [True, False])
+            aggregate = agg.aggregate_runs(runs, unstable_tasks=unstable)
+            self.assertAlmostEqual(
+                aggregate["summary"]["by_category_difficulty"]["web"]["hard"]["task_success_rate"]["mean"],
+                0.5,
+            )
+            out_path = root / "agg.json"
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                rc = agg.main([str(root / "r*"), "--answers", str(answers), "--out", str(out_path)])
+            self.assertEqual(rc, 0)
+            self.assertIn("By category × difficulty", stdout.getvalue())
+            self.assertIn("Unstable tasks across runs", stdout.getvalue())
+            payload = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertEqual(payload["unstable_tasks"][0]["id"], "t2")
+
     def test_single_run_and_missing_metrics(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

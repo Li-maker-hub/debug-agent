@@ -554,13 +554,14 @@ def mask_base_url(base_url: str) -> str:
 
 def score_run(run_dir: Path, answers_path: Path) -> Tuple[int, str]:
     metrics_path = run_dir / "metrics.json"
-    predictions_path = run_dir / "predictions.jsonl"
     proc = subprocess.run(
         [
             sys.executable,
             str(REPORT_METRICS),
+            # Score the whole run dir so debug summaries (plan/verify/samples/
+            # model routing) and tasks.jsonl difficulty metadata are included.
             "--input",
-            str(predictions_path),
+            str(run_dir),
             "--answers",
             str(answers_path),
             "--out",

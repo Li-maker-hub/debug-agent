@@ -21,6 +21,12 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import report_metrics as rm  # noqa: E402
+
 OVERALL_METRICS = [
     "task_success_rate",
     "task_successes",
@@ -84,6 +90,10 @@ def _extract_run(run_dir: Path) -> Dict[str, Any]:
     metrics = _read_json(run_dir / "metrics.json")
     primary = metrics.get("primary") if isinstance(metrics.get("primary"), dict) else {}
     by_category = metrics.get("by_category") if isinstance(metrics.get("by_category"), dict) else {}
+    by_cat_diff_raw = (
+        metrics.get("by_category_difficulty")
+        if isinstance(metrics.get("by_category_difficulty"), dict) else {}
+    )
     run_meta_path = run_dir / "run_meta.json"
     run_meta = _read_json(run_meta_path) if run_meta_path.is_file() else {}
     overall: Dict[str, Any] = {}
@@ -102,11 +112,28 @@ def _extract_run(run_dir: Path) -> Dict[str, Any]:
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 values[key] = float(value)
         categories[str(cat)] = values
+    by_category_difficulty: Dict[str, Dict[str, Dict[str, float]]] = {}
+    for cat in sorted(by_cat_diff_raw):
+        entries = by_cat_diff_raw.get(cat)
+        if not isinstance(entries, dict):
+            continue
+        for diff in sorted(entries):
+            entry = entries.get(diff)
+            if not isinstance(entry, dict):
+                continue
+            values = {}
+            for key in CATEGORY_METRICS:
+                value = entry.get(key)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    values[key] = float(value)
+            if values:
+                by_category_difficulty.setdefault(str(cat), {})[str(diff)] = values
     return {
         "name": run_dir.name,
         "path": str(run_dir),
         "metrics": overall,
         "by_category": categories,
+        "by_category_difficulty": by_category_difficulty,
     }
 
 
@@ -128,7 +155,59 @@ def summarize_values(values: Iterable[float]) -> Optional[Dict[str, Any]]:
     }
 
 
-def aggregate_runs(run_dirs: List[Path]) -> Dict[str, Any]:
+def find_unstable_tasks(
+    run_dirs: List[Path], answers_path: Path,
+) -> List[Dict[str, Any]]:
+    """List tasks whose graded success differs across the given runs."""
+    answers = rm._load_answers(Path(answers_path))
+    per_task: Dict[str, List[Optional[bool]]] = {}
+    predicted: Dict[str, List[str]] = {}
+    order: List[str] = []
+    for run_dir in run_dirs:
+        pred_path = Path(run_dir) / "predictions.jsonl"
+        found: Dict[str, str] = {}
+        if pred_path.is_file():
+            for line in pred_path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    item = json.loads(line)
+                except Exception:
+                    continue
+                if isinstance(item, dict) and item.get("id") is not None:
+                    found[str(item["id"])] = str(item.get("answer") or "")
+        for tid in set(per_task) | set(found):
+            if tid not in per_task:
+                per_task[tid] = [None] * len(run_dirs)
+                predicted[tid] = [""] * len(run_dirs)
+                order.append(tid)
+        idx = run_dirs.index(run_dir)
+        for tid, ans in found.items():
+            spec = answers.get(tid)
+            ok, _, _ = rm.grade_record(ans, spec)
+            per_task[tid][idx] = ok
+            predicted[tid][idx] = ans
+    unstable: List[Dict[str, Any]] = []
+    for tid in order:
+        values = per_task[tid]
+        known = {v for v in values if v is not None}
+        if len(known) > 1:
+            unstable.append({
+                "id": tid,
+                "results": values,
+                "success_count": sum(1 for v in values if v is True),
+                "answers": predicted[tid],
+                "category": (answers.get(tid) or {}).get("category"),
+            })
+    unstable.sort(key=lambda x: (str(x.get("category") or ""), str(x["id"])))
+    return unstable
+
+
+def aggregate_runs(
+    run_dirs: List[Path],
+    unstable_tasks: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
     runs = [_extract_run(Path(d)) for d in run_dirs]
     overall_summary: Dict[str, Any] = {}
     for key in OVERALL_METRICS:
@@ -152,15 +231,41 @@ def aggregate_runs(run_dirs: List[Path]) -> Dict[str, Any]:
                 cat_entry[key] = summary
         category_summary[cat] = cat_entry
 
-    return {
+    category_diff_summary: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    all_cat_diff = sorted({
+        (cat, diff)
+        for r in runs
+        for cat, entries in r.get("by_category_difficulty", {}).items()
+        for diff in entries
+    })
+    for cat, diff in all_cat_diff:
+        entry_summary: Dict[str, Any] = {}
+        for key in CATEGORY_METRICS:
+            vals = [
+                r["by_category_difficulty"][cat][diff][key]
+                for r in runs
+                if cat in r.get("by_category_difficulty", {})
+                and diff in r["by_category_difficulty"][cat]
+                and key in r["by_category_difficulty"][cat][diff]
+            ]
+            summary = summarize_values(vals)
+            if summary is not None:
+                entry_summary[key] = summary
+        category_diff_summary.setdefault(cat, {})[diff] = entry_summary
+
+    payload: Dict[str, Any] = {
         "n_runs": len(runs),
         "std_convention": "sample standard deviation (ddof=1); single run -> 0.0",
         "runs": runs,
         "summary": {
             "overall": overall_summary,
             "by_category": category_summary,
+            "by_category_difficulty": category_diff_summary,
         },
     }
+    if unstable_tasks is not None:
+        payload["unstable_tasks"] = unstable_tasks
+    return payload
 
 
 def _format_value(key: str, value: float) -> str:
@@ -223,6 +328,51 @@ def format_markdown(aggregate: Dict[str, Any]) -> str:
                     f"| {cat} | {key} | {mean_std} | {_format_value(key, item['min'])} | "
                     f"{_format_value(key, item['max'])} | {values} |"
                 )
+    cat_diff = (aggregate.get("summary") or {}).get("by_category_difficulty") or {}
+    if cat_diff:
+        lines.extend([
+            "",
+            "### By category × difficulty",
+            "| category | difficulty | metric | mean ± std | min | max |",
+            "|---|---|---|---:|---:|---:|",
+        ])
+        for cat in sorted(cat_diff):
+            for diff in sorted(cat_diff[cat]):
+                for key in CATEGORY_METRICS:
+                    item = cat_diff[cat][diff].get(key)
+                    if not item:
+                        continue
+                    mean_std = (
+                        f"{_format_value(key, item['mean'])} ± "
+                        f"{_format_value(key, item['std'])}"
+                    )
+                    lines.append(
+                        f"| {cat} | {diff} | {key} | {mean_std} | "
+                        f"{_format_value(key, item['min'])} | {_format_value(key, item['max'])} |"
+                    )
+
+    unstable = aggregate.get("unstable_tasks")
+    if unstable is not None:
+        lines.extend([
+            "",
+            f"### Unstable tasks across runs (n={len(unstable)})",
+        ])
+        if not unstable:
+            lines.append("None: all task pass/fail outcomes agree across runs.")
+        else:
+            lines.extend([
+                "| task | category | results | answers |",
+                "|---|---|---|---|",
+            ])
+            for item in unstable:
+                answers_txt = " || ".join(
+                    str(a).replace("|", "\\|").replace("\n", " ")[:80]
+                    for a in item.get("answers") or []
+                )
+                lines.append(
+                    f"| {item.get('id')} | {item.get('category') or ''} | "
+                    f"{item.get('results')} | {answers_txt} |"
+                )
     lines.append("")
     return "\n".join(lines)
 
@@ -232,13 +382,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("runs", nargs="+", help="Run directories, metrics.json paths, or glob patterns.")
     parser.add_argument("--out", "--json-out", dest="out", type=Path, default=None,
                         help="JSON output path (default: <common parent>/aggregate_runs.json).")
+    parser.add_argument("--answers", type=Path, default=None,
+                        help="Optional answers.jsonl to compute unstable-task list across runs.")
     args = parser.parse_args(argv)
 
     run_dirs = resolve_run_dirs(args.runs)
     if not run_dirs:
         print("no run directories with metrics.json matched the inputs", file=sys.stderr)
         return 2
-    aggregate = aggregate_runs(run_dirs)
+    unstable = find_unstable_tasks(run_dirs, args.answers) if args.answers else None
+    aggregate = aggregate_runs(run_dirs, unstable_tasks=unstable)
     print(format_markdown(aggregate), flush=True)
     if args.out is not None:
         out_path = args.out.resolve()
