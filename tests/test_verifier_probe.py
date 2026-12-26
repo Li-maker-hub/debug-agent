@@ -88,6 +88,26 @@ class VerifierProbeTests(unittest.TestCase):
             "verdict": "invalid", "issues": [], "corrected": None, "corrected_used": False,
         })
 
+    def test_probe_retries_once_on_empty_or_invalid_raw(self):
+        calls = []
+
+        def fake_call(base_url, key, model, messages, **kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                return {"content": ""}
+            return {"content": json.dumps({"verdict": "revise", "issues": ["重算不符"], "corrected": None})}
+
+        summary = {"prompt": "求值", "evidence_report": [{"id": "E1", "source": "run_python", "chars": 10}]}
+        result = vp.probe_one(
+            "h_k04", summary, None, call_fn=fake_call,
+            base_url="http://x", key="k", model="m",
+        )
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0]["max_tokens"], 1024)
+        self.assertEqual(calls[1]["max_tokens"], 4096)
+        self.assertEqual(result["verdict"], "revise")
+        self.assertEqual(result["attempts"], 2)
+
     def test_judge_and_render_markdown_flags_miss(self):
         results = [
             {"id": "h_w05", "candidate": "172→156", "verdict": "revise",

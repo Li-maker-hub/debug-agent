@@ -602,6 +602,40 @@ def detect_truncated_long_answer(
             log(f"detect_truncated_long_answer: 忽略 {type(exc).__name__}: {exc}")
     return ""
 
+_ERROR_MARK_RE = re.compile(
+    r"(?:permissionerror|tool error|traceback|stderr|blocked path|sandbox blocked|"
+    r"strict sandbox|error:|exception|timed out|timeout|refused|denied|failed|"
+    r"not found|enoent|access is denied)",
+    re.I,
+)
+
+
+def answer_is_tool_error(candidate: str, failed_outputs: Sequence[str]) -> bool:
+    """P0-B: detect when a candidate is copied from a failed tool output.
+
+    Matches either the normalized first 60 chars of the most recent ok=false
+    output inside the candidate, or the whole candidate (>= 12 chars, with an
+    error marker) inside a recent failed output.  Conservative: short numeric
+    or ordinary text answers never match.
+    """
+    raw = str(candidate or "").strip()
+    if not raw or len(raw) < 8:
+        return False
+    cand = re.sub(r"\s+", "", raw)
+    if len(cand) < 8:
+        return False
+    for output in reversed(list(failed_outputs or [])[-6:]):
+        out = re.sub(r"\s+", "", str(output or ""))
+        if not out:
+            continue
+        prefix = out[:60]
+        if len(prefix) >= 8 and prefix and prefix in cand:
+            return True
+        if len(cand) >= 12 and _ERROR_MARK_RE.search(raw) and cand in out:
+            return True
+    return False
+
+
 def citations_enabled() -> bool:
     """P0-A: HB_CITATIONS=0 disables automatic/direct-path citations."""
     raw = os.environ.get("HB_CITATIONS", "1")

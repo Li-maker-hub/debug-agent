@@ -199,25 +199,39 @@ def probe_one(
     started = time.time()
     error = ""
     raw = ""
-    try:
-        msg = call_fn(
-            base_url, key, model, messages,
-            tools=None, tool_choice="none",
-            max_tokens=max_tokens, timeout=timeout,
-            temperature=0.0, retries=0,
-        )
-        raw = str(msg.get("content") or "")
-    except Exception as exc:
-        error = f"{type(exc).__name__}: {str(exc)[:200]}"
-    result = parse_probe_result(raw) if not error else {
-        "verdict": "error", "issues": [], "corrected": None, "corrected_used": False,
-    }
+    parsed: Optional[Dict[str, Any]] = None
+    attempts = 0
+    for attempt_idx in range(2):
+        attempts += 1
+        try:
+            msg = call_fn(
+                base_url, key, model, messages,
+                tools=None, tool_choice="none",
+                max_tokens=max_tokens if attempt_idx == 0 else max(max_tokens, 4096),
+                timeout=timeout,
+                temperature=0.0, retries=0,
+            )
+            raw = str(msg.get("content") or msg.get("reasoning_content") or "")
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {str(exc)[:200]}"
+            raw = ""
+        if not error:
+            parsed = parse_verify_response(raw)
+            if parsed:
+                break
+    if parsed:
+        result = parse_probe_result(raw)
+    elif error:
+        result = {"verdict": "error", "issues": [], "corrected": None, "corrected_used": False}
+    else:
+        result = parse_probe_result(raw)
     result.update({
         "id": task_id,
         "candidate": candidate,
         "digest_chars": len(digest),
         "raw": raw[:2000],
         "error": error,
+        "attempts": attempts,
         "elapsed_s": round(time.time() - started, 2),
     })
     return result

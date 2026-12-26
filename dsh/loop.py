@@ -35,6 +35,7 @@ from .answer import (
     _answers_conflict,
     _finalizer_empty_note,
     auto_cite_evidence,
+    answer_is_tool_error,
     citations_enabled,
     clean_final_answer,
     coverage_gate_issue,
@@ -405,6 +406,7 @@ class RunState:
     recent_evidence_flags: List[bool] = field(default_factory=list)
     cap_wrapup_used: bool = False
     research_tool_outputs: List[Dict[str, Any]] = field(default_factory=list)
+    recent_tool_failures: List[str] = field(default_factory=list)
     llm_calls: List[Dict[str, Any]] = field(default_factory=list)
     finalization_stats: Dict[str, Any] = field(default_factory=_new_finalization_stats)
     model_failures: int = 0
@@ -710,12 +712,13 @@ class AgentLoop:
             "corrected_used": False,
         }
         now = time.time()
-        timeout = min(15.0, max(1.0, st.hard_deadline - now - 1.5))
-        if st.hard_deadline - now <= 2.0:
+        if st.hard_deadline - now < 8.0:
             report["verdict"] = "skipped_budget"
             st.verify_report = report
             st.trace.add("verify", **report)
+            log("verify phase skipped: remaining wall budget < 8s")
             return report
+        timeout = min(15.0, max(1.0, st.hard_deadline - now - 1.5))
         digest = st.memory.digest(max_chars=6000, max_tokens=2200)
         request_messages = [
             {"role": "system", "content": VERIFIER_PROMPT},
@@ -728,26 +731,44 @@ class AgentLoop:
                 ),
             },
         ]
-        try:
-            msg = self._call_llm(
-                "verify", request_messages,
-                tools=None, tool_choice="none",
-                max_tokens=1024, timeout=timeout, temperature=0.0,
-                retries=0, deadline=min(st.hard_deadline - 1.5, now + 15.0),
-            )
-        except Exception as exc:
-            report["verdict"] = "error"
-            report["error"] = sanitize_error(str(exc), self.key)[:200]
-            st.verify_report = report
-            st.trace.add("verify", **report)
-            log(f"verify phase failed; keeping candidate: {report['error']}")
-            return report
-        parsed = parse_verify_response(str(msg.get("content") or ""))
+        parsed = None
+        attempts = 0
+        report["attempts"] = 0
+        for attempt_idx in range(2):
+            if attempt_idx == 1:
+                remaining = st.hard_deadline - time.time()
+                if remaining < 8.0:
+                    break
+                timeout = min(15.0, max(1.0, remaining - 1.5))
+            attempts += 1
+            report["attempts"] = attempts
+            try:
+                msg = self._call_llm(
+                    "verify", request_messages,
+                    tools=None, tool_choice="none",
+                    # Same prompt retry; widen completion budget only on retry
+                    # so reasoning-heavy verifications do not return empty raw.
+                    max_tokens=1024 if attempt_idx == 0 else 2048,
+                    timeout=timeout, temperature=0.0,
+                    retries=0, deadline=min(st.hard_deadline - 1.5, time.time() + 15.0),
+                )
+            except Exception as exc:
+                report["verdict"] = "error"
+                report["error"] = sanitize_error(str(exc), self.key)[:200]
+                st.verify_report = report
+                st.trace.add("verify", **report)
+                log(f"verify phase failed; keeping candidate: {report['error']}")
+                return report
+            raw_content = str(msg.get("content") or "")
+            parsed = parse_verify_response(raw_content)
+            if parsed:
+                break
+            log(f"verify phase returned invalid JSON (attempt {attempt_idx + 1}); "
+                + ("retrying once" if attempt_idx == 0 else "keeping candidate"))
         if not parsed:
             report["verdict"] = "invalid"
             st.verify_report = report
             st.trace.add("verify", **report)
-            log("verify phase returned invalid JSON; keeping candidate")
             return report
         report["verdict"] = parsed["verdict"]
         report["issues"] = list(parsed.get("issues") or [])
@@ -1029,6 +1050,10 @@ class AgentLoop:
                     "ok": True,
                     "content": str(result_obj.content or "")[:20000],
                 })
+            else:
+                st.recent_tool_failures.append(str(result_obj.content or "")[:8000])
+                if len(st.recent_tool_failures) > 12:
+                    st.recent_tool_failures = st.recent_tool_failures[-12:]
         if batch_success:
             st.tool_round_done = True
         fresh_progress = bool(batch_success and added_evidence > 0)
@@ -1431,6 +1456,10 @@ class AgentLoop:
         warnings = list(gate_res.get("warnings") or [])
         extra_reasons: List[str] = []
         notes: List[str] = []
+        # P0-B: never submit a sandbox/tool error message as the answer.
+        if candidate and answer_is_tool_error(candidate, st.recent_tool_failures):
+            extra_reasons.append("answer_is_tool_error")
+            notes.append("candidate is copied from a failed tool output")
         strict_issue = strict_output_format_issue(candidate, st.prompt)
         if strict_issue:
             extra_reasons.append("strict_output_format_violated")
@@ -2299,6 +2328,7 @@ class AgentLoop:
                 "finalizer_answer_not_string", "finalizer_evidence_ids_type",
                 "finalizer_unsupported_fields_type", "finalizer_unknown_evidence_id",
                 "finalizer_empty_answer",
+                "answer_is_tool_error",
             }
             pending_collected = 0
             preserved_concrete = ""
