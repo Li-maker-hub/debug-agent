@@ -25,9 +25,32 @@ python evals/run_eval.py
 # Primary metrics + health + 8-class failure report for the replay run
 python scripts/report_metrics.py --input evals/report.json
 
+# Verify frozen heldout/OOD manifests before running
+python scripts/report_metrics.py --verify-manifests
+
+# Real-model run on frozen heldout-v2 (reads only tasks.jsonl; scoring uses --answers)
+$env:BASE_URL = "<model base url>"
+$env:API_KEY = "<api key>"
+$env:HB_MODEL = "<model name>"
+python evals/run_heldout.py
+
+# Smoke run / reuse for OOD
+python evals/run_heldout.py --only w01,w02
+python evals/run_heldout.py --tasks evals/ood/tasks.jsonl --answers evals/ood/answers.jsonl --runs-root evals/ood_runs
+
 # Score held-out/OOD predictions (answers are never passed to the agent)
 python scripts/report_metrics.py --input predictions.jsonl --answers evals/heldout/answers.jsonl
 ```
+
+`evals/run_heldout.py` writes each run under `evals/heldout_runs/<YYYYmmdd_HHMMSS>/`
+(`run_meta.json`, `predictions.jsonl`, `raw/<id>/result.json`, `raw/<id>/debug/`,
+and `metrics.json`).  It verifies both manifests first, never opens
+`answers.jsonl` itself, runs each task in a fresh temporary workspace with
+`HB_MODEL`/`HB_AGENT_DEBUG_DIR` and default strict sandbox, defaults to
+`--parallel 4` and per-task timeout 200s, and delegates scoring to
+`scripts/report_metrics.py`.  `--tasks`/`--answers` switch the frozen set
+(e.g. OOD), `--only id1,id2` and `--limit N` support smoke runs.  Run artifacts
+are ignored by git and must not be committed.
 
 `scripts/report_metrics.py` treats timeouts and format errors as health
 indicators only; primary metrics are task success rate, field-level accuracy,

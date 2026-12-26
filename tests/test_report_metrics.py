@@ -76,6 +76,31 @@ class ReportMetricsTests(unittest.TestCase):
         self.assertIn("Health", rm.format_markdown(metrics))
         self.assertIn("Contract 模型调用次数", rm.format_markdown(metrics))
 
+    def test_predictions_fields_health_elapsed_and_by_category(self):
+        raw = [
+            {"id": "p1", "category": "web", "answer": "wrong", "truth": "right",
+             "hb_result_valid": False, "exit_code": 0, "elapsed_s": 2.0},
+            {"id": "p2", "category": "web", "answer": "7", "truth": "7",
+             "hb_result_valid": True, "exit_code": 0, "elapsed_s": 4.0, "rounds": 2, "tokens": 100},
+            {"id": "p3", "category": "code", "answer": "", "truth": "8",
+             "timed_out": True, "exit_code": None, "elapsed_s": 10.0, "rounds": None, "tokens": None},
+            {"id": "p4", "category": "code", "answer": "x", "truth": "x",
+             "exit_code": 2, "elapsed_s": 1.5},
+        ]
+        metrics = rm.compute_metrics(rm.normalize_records(raw, {}))
+        self.assertEqual(metrics["health"]["format_errors"], 1)
+        self.assertEqual(metrics["health"]["timeouts"], 1)
+        self.assertEqual(metrics["health"]["crashes"], 1)
+        self.assertAlmostEqual(metrics["primary"]["avg_elapsed_s"], 4.375, places=3)
+        by_cat = metrics["by_category"]
+        self.assertEqual(by_cat["web"]["n"], 2)
+        self.assertEqual(by_cat["web"]["task_successes"], 1)
+        self.assertEqual(by_cat["web"]["avg_elapsed_s"], 3.0)
+        self.assertEqual(by_cat["web"]["avg_tokens"], 100.0)
+        self.assertEqual(by_cat["code"]["n"], 2)
+        self.assertEqual(by_cat["code"]["task_successes"], 1)
+        self.assertIn("### By category", rm.format_markdown(metrics))
+
     def test_verify_manifests_hashes_and_counts(self):
         report = rm.verify_manifests(REPO_ROOT / "evals")
         self.assertTrue(report["ok"], report)

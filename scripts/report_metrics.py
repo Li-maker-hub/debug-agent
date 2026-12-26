@@ -282,6 +282,8 @@ def _record_health(rec: Dict[str, Any]) -> Tuple[bool, bool]:
     format_error = bool(
         rec.get("format_error") or rec.get("parse_error") or rec.get("invalid_json")
     )
+    if rec.get("hb_result_valid") is False:
+        format_error = True
     checks = rec.get("checks")
     if isinstance(checks, dict):
         if checks.get("hb_result_valid") is False:
@@ -500,6 +502,15 @@ def normalize_records(
             if isinstance(total, (int, float)):
                 tokens = float(total)
 
+        elapsed: Optional[float] = None
+        v = rec.get("elapsed_s")
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            elapsed = float(v)
+        exit_code = rec.get("exit_code")
+        crash = bool(rec.get("crash")) or (
+            isinstance(exit_code, int) and not isinstance(exit_code, bool) and exit_code != 0
+        )
+
         normalized.append({
             "id": rid,
             "category": category,
@@ -511,10 +522,12 @@ def normalize_records(
             "failure": failure,
             "timeout": timeout,
             "format_error": format_error,
+            "crash": crash,
             "rounds": rounds,
             "model_calls": model_calls,
             "contract_calls": contract_calls,
             "tokens": tokens,
+            "elapsed_s": elapsed,
             "has_spec": spec is not None,
             "allow_refusal": allow_refusal,
         })
@@ -538,6 +551,7 @@ def compute_metrics(records: List[Dict[str, Any]]) -> Dict[str, Any]:
         expected_answer_tasks = n
     rounds_vals = [r["rounds"] for r in records if isinstance(r["rounds"], (int, float))]
     tokens_vals = [r["tokens"] for r in records if isinstance(r["tokens"], (int, float))]
+    elapsed_vals = [r["elapsed_s"] for r in records if isinstance(r.get("elapsed_s"), (int, float))]
     contract_vals = [r["contract_calls"] for r in records if isinstance(r["contract_calls"], (int, float))]
     model_call_vals = [r["model_calls"] for r in records if isinstance(r["model_calls"], (int, float))]
     contract_total = int(sum(contract_vals)) if contract_vals else 0
@@ -552,6 +566,38 @@ def compute_metrics(records: List[Dict[str, Any]]) -> Dict[str, Any]:
     timeout_count = sum(1 for r in records if r["timeout"])
     format_error_count = sum(1 for r in records if r["format_error"])
     crash_count = sum(1 for r in records if r.get("crash"))
+    by_category: Dict[str, Dict[str, Any]] = {}
+    for cat in sorted({str(r.get("category") or "unknown") for r in records}):
+        sub = [r for r in records if str(r.get("category") or "unknown") == cat]
+        sn = len(sub)
+        s_successes = sum(1 for r in sub if r["success"])
+        s_fields_total = sum(r["fields_total"] for r in sub)
+        s_fields_correct = sum(r["fields_correct"] for r in sub)
+        s_expected = sum(1 for r in sub if not r.get("allow_refusal")) or sn
+        s_refusals = sum(1 for r in sub if r["refused"])
+        s_false_refusals = sum(1 for r in sub if r["false_refusal"])
+        s_rounds = [r["rounds"] for r in sub if isinstance(r["rounds"], (int, float))]
+        s_tokens = [r["tokens"] for r in sub if isinstance(r["tokens"], (int, float))]
+        s_elapsed = [r["elapsed_s"] for r in sub if isinstance(r.get("elapsed_s"), (int, float))]
+        s_failures = {k: 0 for k in FAILURE_ORDER}
+        for r in sub:
+            if not r["success"]:
+                key = r["failure"] if r.get("failure") in s_failures else "wrong_answer"
+                s_failures[key] += 1
+        by_category[cat] = {
+            "n": sn,
+            "task_successes": s_successes,
+            "task_success_rate": round(s_successes / sn, 4) if sn else 0.0,
+            "field_accuracy": round(s_fields_correct / s_fields_total, 4) if s_fields_total else 0.0,
+            "fields_correct": s_fields_correct,
+            "fields_total": s_fields_total,
+            "refusal_rate": round(s_refusals / sn, 4) if sn else 0.0,
+            "false_refusal_rate": round(s_false_refusals / s_expected, 4) if s_expected else 0.0,
+            "avg_rounds": round(sum(s_rounds) / len(s_rounds), 3) if s_rounds else None,
+            "avg_tokens": round(sum(s_tokens) / len(s_tokens), 1) if s_tokens else None,
+            "avg_elapsed_s": round(sum(s_elapsed) / len(s_elapsed), 3) if s_elapsed else None,
+            "failure_categories": s_failures,
+        }
     return {
         "n": n,
         "primary": {
@@ -572,6 +618,7 @@ def compute_metrics(records: List[Dict[str, Any]]) -> Dict[str, Any]:
             "contract_call_model_share": round(contract_total / model_calls_total, 4) if model_calls_total else None,
             "total_tokens": int(sum(tokens_vals)) if tokens_vals else None,
             "avg_tokens": round(sum(tokens_vals) / len(tokens_vals), 1) if tokens_vals else None,
+            "avg_elapsed_s": round(sum(elapsed_vals) / len(elapsed_vals), 3) if elapsed_vals else None,
         },
         "health": {
             "timeouts": timeout_count,
@@ -581,6 +628,7 @@ def compute_metrics(records: List[Dict[str, Any]]) -> Dict[str, Any]:
         },
         "failure_categories": failure_counts,
         "failure_labels_zh": {k: FAILURE_LABELS[k] for k in FAILURE_ORDER},
+        "by_category": by_category,
     }
 
 
@@ -599,6 +647,7 @@ def format_markdown(metrics: Dict[str, Any]) -> str:
         f"| 拒答率 | {p.get('refusal_rate', 0) * 100:.1f}% ({p.get('refusals', 0)}) |",
         f"| 误拒率 | {p.get('false_refusal_rate', 0) * 100:.1f}% ({p.get('false_refusals', 0)}/{p.get('expected_answer_tasks', 0)}) |",
         f"| 平均轮次 | {p.get('avg_rounds') if p.get('avg_rounds') is not None else 'n/a'} |",
+        f"| 平均耗时（秒） | {p.get('avg_elapsed_s') if p.get('avg_elapsed_s') is not None else 'n/a'} |",
         f"| Contract 模型调用次数 | {p.get('contract_model_calls', 0)} |",
         f"| Contract 调用任务占比 | {p.get('contract_call_task_ratio', 0) * 100:.1f}% ({p.get('tasks_with_contract_model_call', 0)}/{metrics.get('n', 0)}) |",
         f"| Contract 调用占模型调用比 | {(p.get('contract_call_model_share') * 100):.1f}% |" if p.get("contract_call_model_share") is not None else "| Contract 调用占模型调用比 | n/a |",
@@ -618,6 +667,26 @@ def format_markdown(metrics: Dict[str, Any]) -> str:
     ]
     for key in FAILURE_ORDER:
         lines.append(f"| {FAILURE_LABELS[key]} ({key}) | {f.get(key, 0)} |")
+    by_cat = metrics.get("by_category") or {}
+    if by_cat:
+        lines.extend([
+            "",
+            "### By category",
+            "| 类别 | 题数 | 任务成功率 | 字段级准确率 | 拒答率 | 误拒率 | 平均轮次 | 平均 Token | 平均耗时(s) |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ])
+        for cat in sorted(by_cat):
+            c = by_cat[cat]
+            lines.append(
+                f"| {cat} | {c.get('n', 0)} | "
+                f"{c.get('task_success_rate', 0) * 100:.1f}% ({c.get('task_successes', 0)}/{c.get('n', 0)}) | "
+                f"{c.get('field_accuracy', 0) * 100:.1f}% | "
+                f"{c.get('refusal_rate', 0) * 100:.1f}% | "
+                f"{c.get('false_refusal_rate', 0) * 100:.1f}% | "
+                f"{c.get('avg_rounds') if c.get('avg_rounds') is not None else 'n/a'} | "
+                f"{c.get('avg_tokens') if c.get('avg_tokens') is not None else 'n/a'} | "
+                f"{c.get('avg_elapsed_s') if c.get('avg_elapsed_s') is not None else 'n/a'} |"
+            )
     return "\n".join(lines)
 
 
