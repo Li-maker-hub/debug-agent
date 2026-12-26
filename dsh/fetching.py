@@ -1,4 +1,7 @@
-"""Search, fetch, link extraction and crawl services (FetchService)."""
+"""Search, fetch, link extraction and crawl services (FetchService).
+
+`owner` 是 ToolExecutor 门面，测试靠 patch 门面注入假实现，勿直接改回环。
+"""
 
 from __future__ import annotations
 
@@ -27,9 +30,11 @@ from .config import (
     MIRROR_COOLDOWN_S,
     READER_CONNECT_TIMEOUT_S,
     READER_TIMEOUT_S,
+    REDIRECT_FOLLOW_TIMEOUT_S,
     SEARCH_FALLBACK_TIMEOUT_S,
     SEARCH_TIMEOUT_CJK_S,
     SEARCH_TIMEOUT_S,
+    WEB_LINKS_TIMEOUT_S,
     log,
 )
 from .net import (
@@ -671,7 +676,7 @@ class FetchService:
                 break
             client_redirects.append(target)
             try:
-                resp = self.owner._read_response(target, timeout=12.0)
+                resp = self.owner._read_response(target, timeout=REDIRECT_FOLLOW_TIMEOUT_S)
             except Exception as exc:
                 log(f"client redirect fetch failed: {type(exc).__name__}: {exc}")
                 break
@@ -974,7 +979,7 @@ class FetchService:
         pattern = str(args.get("pattern") or "").strip()
         max_results = min(80, max(5, int(args.get("max_results") or 40)))
         try:
-            resp = self.owner._read_response(url, timeout=10.0)
+            resp = self.owner._read_response(url, timeout=WEB_LINKS_TIMEOUT_S)
         except Exception as exc:
             return f"FETCH FAILED for {url}: {type(exc).__name__}: {str(exc)[:160]}"
         if resp["status"] >= 400:

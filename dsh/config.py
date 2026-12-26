@@ -85,6 +85,8 @@ READER_TIMEOUT_S = 7.0  # reader-proxy read timeout
 MIRROR_COOLDOWN_S = 180  # archive/mirror timeout cooldown
 DEAD_HOST_COOLDOWN_S = 180  # blocked/failed host cooldown
 FETCH_RETRY_BACKOFF_S = 0.35  # sleep before the single transient fetch retry
+REDIRECT_FOLLOW_TIMEOUT_S = 12.0  # client-side redirect follow request timeout
+WEB_LINKS_TIMEOUT_S = 10.0  # web_links page fetch timeout
 
 # Truncation / preview widths (characters).
 TOOL_ARCHIVE_PREVIEW_CHARS = 180  # chars of tool-output head kept in archived placeholder
