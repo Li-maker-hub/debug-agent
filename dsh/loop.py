@@ -38,6 +38,7 @@ from .answer import (
     coverage_gate_issue,
     detect_truncated_long_answer,
     extract_direct_chain_path_candidate,
+    extract_evidence_marker,
     extract_prompt_total_count,
     extract_research_computed_candidate,
     is_abstain_answer,
@@ -1246,12 +1247,27 @@ class AgentLoop:
             if m.get("role") != "assistant":
                 continue
             if not m.get("tool_calls"):
-                cand = clean_final_answer(str(m.get("content") or ""), st.prompt, st.contract)
+                raw = str(m.get("content") or "")
+                payload = parse_finalizer_output(raw)
+                inline_ids = extract_evidence_marker(raw)
+                if inline_ids:
+                    payload = dict(payload)
+                    payload["inline_evidence_ids"] = inline_ids
+                answer_text = str(payload.get("answer") or "")
+                structured_ok = bool(
+                    payload.get("structured")
+                    and not payload.get("schema_errors")
+                    and answer_text.strip()
+                )
+                candidate_text = answer_text if structured_ok else raw
+                cand = clean_final_answer(candidate_text, st.prompt, st.contract)
                 max_direct = 6000 if st.contract.mode in ("structured", "code") else 500
                 if cand and len(cand) <= max_direct and (
                     st.contract.mode in ("structured", "code") or "\n" not in cand
                 ):
                     direct_candidate = cand
+                    if structured_ok or inline_ids:
+                        st.finalizer_payload = payload
             break
         return direct_candidate
 
@@ -1288,6 +1304,8 @@ class AgentLoop:
                 if isinstance(payload, dict) and payload.get("structured"):
                     payload = dict(payload)
                     payload["answer"] = candidate
+        evidence_report_all = st.memory.evidence_report()
+        valid_ids = [str(item.get("id") or "") for item in evidence_report_all]
         if payload.get("structured"):
             # Structured finalizer path: validate only deterministic facts --
             # JSON schema/types, non-empty answer, evidence IDs that exist in
@@ -1297,6 +1315,12 @@ class AgentLoop:
             evidence_report = st.memory.evidence_report()
             valid_ids = [str(item.get("id") or "") for item in evidence_report]
             reasons = list(validate_finalizer_payload(payload, valid_ids))
+            initial_warnings: List[str] = []
+            if any("evidence" in r and "unknown" in r for r in reasons):
+                # T10: unknown citation IDs are an informational warning, never
+                # a hard rejection or retry trigger.
+                reasons = [r for r in reasons if not ("evidence" in r and "unknown" in r)]
+                initial_warnings.append("finalizer_unknown_evidence_id")
             if not str(candidate or "").strip():
                 reasons.append("empty")
             if st.needs_tool_round and not st.tool_round_done and not fallback_abstain:
@@ -1312,7 +1336,7 @@ class AgentLoop:
             gate_res = {
                 "ok": not reasons,
                 "reasons": reasons,
-                "warnings": [],
+                "warnings": initial_warnings,
                 "honest_uncertain": bool(is_abstain_answer(candidate)),
                 "uncertainty_state": "insufficient" if is_abstain_answer(candidate) else "verified",
                 "structured_finalizer": True,
@@ -1342,6 +1366,41 @@ class AgentLoop:
             gate_res["structured_finalizer"] = False
             gate_res["evidence_ids"] = []
             gate_res["unsupported_fields"] = []
+        # T10: validate answer citations (structured payload evidence_ids or
+        # trailing [EVIDENCE: ...] marker). Missing/unknown citations only add
+        # warnings; they never reject the answer.
+        raw_answer_ids: List[str] = []
+        if isinstance(payload, dict):
+            if payload.get("structured"):
+                raw_answer_ids = list(payload.get("evidence_ids") or [])
+            else:
+                raw_answer_ids = list(payload.get("inline_evidence_ids") or [])
+        normalized_ids: List[str] = []
+        for token in raw_answer_ids:
+            tkn = str(token or "").strip()
+            if not tkn:
+                continue
+            if tkn.isdigit():
+                tkn = f"E{tkn}"
+            elif tkn.upper().startswith("E") and tkn[1:].isdigit():
+                tkn = tkn.upper()
+            if tkn not in normalized_ids:
+                normalized_ids.append(tkn)
+        valid_set = {str(x) for x in valid_ids}
+        valid_cited = [x for x in normalized_ids if x in valid_set]
+        unknown_cited = [x for x in normalized_ids if x not in valid_set]
+        gate_warnings = list(gate_res.get("warnings") or [])
+        if unknown_cited and "finalizer_unknown_evidence_id" not in gate_warnings:
+            gate_warnings.append("finalizer_unknown_evidence_id")
+        if not valid_cited and "uncited_answer" not in gate_warnings:
+            gate_warnings.append("uncited_answer")
+        gate_res["warnings"] = gate_warnings
+        gate_res["answer_evidence_ids"] = valid_cited
+        total_evidence = st.memory.evidence_count()
+        gate_res["evidence_coverage"] = (
+            round(min(1.0, len(valid_cited) / max(1, total_evidence)), 3)
+            if total_evidence and valid_cited else 0.0
+        )
         if fallback_abstain and (st.contract.numeric_only or st.contract.json_only) and candidate:
             gate_res["ok"] = False
             gate_res["reasons"] = ["fallback_abstain"]
@@ -1401,7 +1460,13 @@ class AgentLoop:
         if not direct_candidate:
             return
         st.memory.add_candidate(direct_candidate[:100], "candidate", "research direct answer")
-        direct_gate = self._submit_gate(direct_candidate)
+        direct_payload = st.finalizer_payload if (
+            isinstance(st.finalizer_payload, dict) and (
+                st.finalizer_payload.get("structured")
+                or st.finalizer_payload.get("inline_evidence_ids")
+            )
+        ) else {}
+        direct_gate = self._submit_gate(direct_candidate, payload=direct_payload)
         if direct_gate.get("ok"):
             st.answer = str(direct_gate.get("_submitted_candidate") or direct_candidate)
             st.memory.add_candidate(direct_candidate[:100], "candidate", "research direct answer")
@@ -1411,6 +1476,7 @@ class AgentLoop:
                 log(f"direct answer soft warnings={direct_gate.get('warnings')}")
             return
         st.direct_reasons = list(direct_gate.get("reasons") or [])
+        st.finalizer_payload = {}
         self._record_rejected_candidate(direct_candidate, st.direct_reasons, "direct_candidate")
         st.memory.add_excluded(direct_candidate[:120])
         st.memory.add_candidate(direct_candidate[:100], "rejected", ",".join(st.direct_reasons)[:80])
@@ -1420,6 +1486,10 @@ class AgentLoop:
         st = self.state
         payload = parse_finalizer_output(raw)
         answer_text = str(payload.get("answer") or "")
+        inline_ids = extract_evidence_marker(raw)
+        if inline_ids:
+            payload = dict(payload)
+            payload["inline_evidence_ids"] = inline_ids
         if payload.get("structured") and (
             payload.get("schema_errors") or not answer_text.strip()
         ):
@@ -2157,6 +2227,8 @@ class AgentLoop:
             "finalizer_override": bool(st.finalization_stats.get("finalizer_override")),
             "structured_finalizer": bool(final_gate.get("structured_finalizer")),
             "evidence_ids": list(final_gate.get("evidence_ids") or []),
+            "answer_evidence_ids": list(final_gate.get("answer_evidence_ids") or []),
+            "evidence_coverage": float(final_gate.get("evidence_coverage") or 0.0),
             "unsupported_fields": list(final_gate.get("unsupported_fields") or []),
             "arrow_numeric_normalized": bool(
                 final_gate.get("arrow_numeric_normalized")
@@ -2295,6 +2367,8 @@ class AgentLoop:
                 "evidence_shown": evidence_shown,
                 "evidence_store_enabled": bool(store_enabled),
                 "evidence_store_file": "evidence_store.json" if store_enabled else None,
+                "answer_evidence_ids": list(st.gate_report.get("answer_evidence_ids") or []),
+                "evidence_coverage": float(st.gate_report.get("evidence_coverage") or 0.0),
                 "plan": st.plan, "plan_source": st.plan_source,
                 "model_routing": st.model_routing,
                 "model_usage": aggregate_model_usage(st.llm_calls),

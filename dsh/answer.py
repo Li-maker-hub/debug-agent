@@ -34,6 +34,33 @@ def strict_only_output_prompt(question: str) -> bool:
     ))
 
 
+_EVIDENCE_MARKER_RE = re.compile(
+    r"\s*\[\s*(?:EVIDENCE|CITE|EVID)\s*[:：]\s*([^\]]*)\]\s*$", re.I
+)
+
+
+def extract_evidence_marker(text: str) -> List[str]:
+    """Extract canonical evidence IDs from a trailing ``[EVIDENCE: 1,3]`` marker."""
+    raw = str(text or "").strip()
+    m = _EVIDENCE_MARKER_RE.search(raw)
+    if not m:
+        return []
+    ids: List[str] = []
+    for token in re.split(r"[,，;；\s]+", m.group(1).strip()):
+        token = token.strip()
+        if not token:
+            continue
+        if token.isdigit():
+            token = f"E{token}"
+        elif token.upper().startswith("E") and token[1:].isdigit():
+            token = token.upper()
+        else:
+            continue
+        if token not in ids:
+            ids.append(token)
+    return ids
+
+
 def clean_final_answer(text: str, question: str = "", contract: Optional[OutputContract] = None) -> str:
     """Deterministic structural cleanup only.
 
@@ -55,6 +82,9 @@ def clean_final_answer(text: str, question: str = "", contract: Optional[OutputC
         t = re.sub(r"<[^>]{0,80}(?:DSML|tool_call)[^>]*>.*", "", t, flags=re.S | re.I).strip()
         t = re.sub(r"<\s*[|｜].*", "", t, flags=re.S).strip()
     t = re.sub(r"^(?:Answer|Final Answer|答案|最终答案)\s*[:：]\s*", "", t, flags=re.I).strip()
+    # T10: strip a trailing citation marker so the answer body stays clean for
+    # exact graders; the gate reads the IDs separately before cleaning.
+    t = _EVIDENCE_MARKER_RE.sub("", t).strip()
     if not preserve_layout:
         fence = re.fullmatch(r"```[A-Za-z0-9_+-]*\s*\n?(.*?)\n?```", t, flags=re.S)
         if fence:

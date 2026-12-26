@@ -242,6 +242,8 @@ def load_records(inputs: Iterable[Path]) -> List[Dict[str, Any]]:
                             for key in (
                                 "plan", "plan_source", "model_routing", "model_usage",
                                 "verify", "verify_report", "samples", "reflection_attempts",
+                                "answer_evidence_ids", "evidence_coverage",
+                                "evidence_total", "evidence_shown",
                             ):
                                 if key in summary:
                                     item.setdefault(key, summary.get(key))
@@ -581,6 +583,27 @@ def normalize_records(
         routing_enabled = bool(routing.get("enabled"))
         meta = task_meta.get(rid) or {}
         difficulty = str(rec.get("difficulty") or meta.get("difficulty") or "unknown").lower()
+        raw_answer_ids = rec.get("answer_evidence_ids")
+        if raw_answer_ids is None:
+            raw_answer_ids = gate_obj.get("answer_evidence_ids")
+        if not isinstance(raw_answer_ids, list):
+            raw_answer_ids = []
+        answer_evidence_ids = [str(x) for x in raw_answer_ids if str(x or "").strip()]
+        coverage_val = rec.get("evidence_coverage")
+        if coverage_val is None:
+            coverage_val = gate_obj.get("evidence_coverage")
+        try:
+            evidence_coverage = float(coverage_val) if coverage_val is not None else 0.0
+        except (TypeError, ValueError):
+            evidence_coverage = 0.0
+        try:
+            evidence_total = int(rec.get("evidence_total") or 0)
+        except (TypeError, ValueError):
+            evidence_total = 0
+        try:
+            evidence_shown = int(rec.get("evidence_shown") or 0)
+        except (TypeError, ValueError):
+            evidence_shown = 0
 
         normalized.append({
             "id": rid,
@@ -612,6 +635,10 @@ def normalize_records(
             "routing_tier": str(routing.get("tier") or "") if routing_enabled else "",
             "routed_model": str(routing.get("active_model") or "") if routing_enabled else "",
             "model_usage": model_usage,
+            "answer_evidence_ids": answer_evidence_ids,
+            "evidence_coverage": evidence_coverage,
+            "evidence_total": evidence_total,
+            "evidence_shown": evidence_shown,
         })
     if inferred_contract_tasks:
         print(
@@ -771,6 +798,23 @@ def compute_metrics(records: List[Dict[str, Any]]) -> Dict[str, Any]:
                         target[k] = target.get(k, 0.0) + float(v)
     plan_model = plan_sources.get("model", 0)
     plan_fallback = plan_sources.get("fallback", 0)
+    cited_answers = sum(1 for r in records if r.get("answer_evidence_ids"))
+    uncited_answers = n - cited_answers
+    coverage_vals = [
+        float(r.get("evidence_coverage") or 0.0) for r in records
+        if isinstance(r.get("evidence_coverage"), (int, float))
+    ]
+    evidence_total_sum = int(sum(int(r.get("evidence_total") or 0) for r in records))
+    evidence_shown_sum = int(sum(int(r.get("evidence_shown") or 0) for r in records))
+    cited_evidence_rate = round(cited_answers / n, 4) if n else 0.0
+    citations = {
+        "cited_answers": cited_answers,
+        "uncited_answers": uncited_answers,
+        "cited_evidence_rate": cited_evidence_rate,
+        "avg_evidence_coverage": round(sum(coverage_vals) / len(coverage_vals), 4) if coverage_vals else 0.0,
+        "evidence_total": evidence_total_sum,
+        "evidence_shown": evidence_shown_sum,
+    }
     phase1 = {
         "plan_sources": plan_sources,
         "plan_model_tasks": plan_model,
@@ -812,7 +856,12 @@ def compute_metrics(records: List[Dict[str, Any]]) -> Dict[str, Any]:
             "total_tokens": int(sum(tokens_vals)) if tokens_vals else None,
             "avg_tokens": round(sum(tokens_vals) / len(tokens_vals), 1) if tokens_vals else None,
             "avg_elapsed_s": round(sum(elapsed_vals) / len(elapsed_vals), 3) if elapsed_vals else None,
+            "cited_evidence_rate": cited_evidence_rate,
+            "cited_answers": cited_answers,
+            "uncited_answers": uncited_answers,
+            "avg_evidence_coverage": citations["avg_evidence_coverage"],
         },
+        "citations": citations,
         "health": {
             "timeouts": timeout_count,
             "format_errors": format_error_count,
@@ -848,6 +897,8 @@ def format_markdown(metrics: Dict[str, Any]) -> str:
         f"| Contract 调用任务占比 | {p.get('contract_call_task_ratio', 0) * 100:.1f}% ({p.get('tasks_with_contract_model_call', 0)}/{metrics.get('n', 0)}) |",
         f"| Contract 调用占模型调用比 | {(p.get('contract_call_model_share') * 100):.1f}% |" if p.get("contract_call_model_share") is not None else "| Contract 调用占模型调用比 | n/a |",
         f"| Token（总计 / 平均） | {p.get('total_tokens') if p.get('total_tokens') is not None else 'n/a'} / {p.get('avg_tokens') if p.get('avg_tokens') is not None else 'n/a'} |",
+        f"| cited_evidence_rate | {p.get('cited_evidence_rate', 0) * 100:.1f}% ({p.get('cited_answers', 0)}/{metrics.get('n', 0)}) |",
+        f"| uncited_answers | {p.get('uncited_answers', 0)} |",
         "",
         "### Health (secondary, not a quality score)",
         "| 指标 | 值 |",
@@ -927,6 +978,18 @@ def format_markdown(metrics: Dict[str, Any]) -> str:
             f"({p1.get('samples_enabled_ratio', 0) * 100:.1f}%), avg samples={p1.get('samples_avg_per_task', 1.0)} |",
             f"| 模型路由启用 | {p1.get('routing_enabled_tasks', 0)}/{metrics.get('n', 0)} "
             f"({p1.get('routing_enabled_ratio', 0) * 100:.1f}%), tiers=[{tier_text}], models=[{model_text}] |",
+        ])
+    cit = metrics.get("citations") or {}
+    if cit:
+        lines.extend([
+            "",
+            "### Evidence citations",
+            "| 指标 | 值 |",
+            "|---|---|",
+            f"| cited_evidence_rate | {cit.get('cited_evidence_rate', 0) * 100:.1f}% ({cit.get('cited_answers', 0)}/{metrics.get('n', 0)}) |",
+            f"| uncited_answers | {cit.get('uncited_answers', 0)} |",
+            f"| avg_evidence_coverage | {cit.get('avg_evidence_coverage', 0) * 100:.1f}% |",
+            f"| evidence_total / shown | {cit.get('evidence_total', 0)} / {cit.get('evidence_shown', 0)} |",
         ])
     return "\n".join(lines)
 

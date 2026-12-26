@@ -122,7 +122,10 @@ class StructuredFinalizerFlowTests(unittest.TestCase):
         self.assertTrue(gate["structured_finalizer"])
         self.assertEqual(gate["evidence_ids"], ["E1"])
 
-    def test_unknown_evidence_id_triggers_gate_retry(self):
+    def test_unknown_evidence_id_warns_without_gate_retry(self):
+        # T10: unknown citation IDs are an informational warning, never a
+        # rejection or gate-retry trigger. They must not be recorded as
+        # valid citations either.
         tool_msg = {
             "content": "",
             "tool_calls": [{
@@ -140,24 +143,16 @@ class StructuredFinalizerFlowTests(unittest.TestCase):
             }),
             "tool_calls": [],
         }
-        good_final = {
-            "content": json.dumps({
-                "answer": "zeta",
-                "evidence_ids": ["E1"],
-                "unsupported_fields": [],
-            }),
-            "tool_calls": [],
-        }
         answer, gate, calls = self._run(
-            [tool_msg, process_msg, bad_final, good_final],
+            [tool_msg, process_msg, bad_final],
             "读取 data.txt 并回答文件中的单词。只输出该单词。",
             "alpha alpha alpha",
         )
         self.assertEqual(answer, "zeta")
         self.assertTrue(gate["ok"], gate)
-        self.assertGreaterEqual(len(calls), 4)
-        retry_prompt = calls[3][-1]["content"]
-        self.assertIn("finalizer_unknown_evidence_id", retry_prompt)
+        self.assertIn("finalizer_unknown_evidence_id", gate["warnings"])
+        self.assertEqual(gate["answer_evidence_ids"], [])
+        self.assertEqual(len(calls), 3)
 
 
 if __name__ == "__main__":
