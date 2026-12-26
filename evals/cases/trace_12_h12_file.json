@@ -1,0 +1,55 @@
+{
+  "id": "trace_12_h12_file",
+  "prompt": "读取工作区 data.txt 中每行一个整数，找出其中最大的整数。只输出数字，不要解释。",
+  "files": {
+    "data.txt": "14\r\n9\r\n27\r\n6\r\n31\r\n18\r\n"
+  },
+  "responses": [
+    {
+      "content": "",
+      "tool_calls": [
+        {
+          "id": "call_trace_1",
+          "type": "function",
+          "function": {
+            "name": "read_file",
+            "arguments": "{\"path\": \"data.txt\"}"
+          }
+        }
+      ],
+      "usage": {
+        "prompt_tokens": 8,
+        "completion_tokens": 8,
+        "total_tokens": 16
+      }
+    },
+    {
+      "content": "31",
+      "usage": {
+        "prompt_tokens": 6,
+        "completion_tokens": 6,
+        "total_tokens": 12
+      }
+    },
+    {
+      "content": "{\"answer\": \"31\", \"evidence_ids\": [], \"unsupported_fields\": []}",
+      "usage": {
+        "prompt_tokens": 13,
+        "completion_tokens": 13,
+        "total_tokens": 26
+      }
+    }
+  ],
+  "expect": {
+    "answer": "31",
+    "grader": "exact"
+  },
+  "meta": {
+    "source": "desensitized-real-trace",
+    "origin": "heldout_runs/starter_v1/round_12_h12_file",
+    "frozen_model_outputs": true,
+    "sanitized": true,
+    "token_usage": "estimated_from_char_length",
+    "contract_turn": "skipped_by_default_fallback"
+  }
+}

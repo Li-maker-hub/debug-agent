@@ -1,0 +1,53 @@
+{
+  "id": "trace_01_h01_crypto",
+  "prompt": "以下密文使用凯撒密码加密，位移量未知。只返回解密后的明文（保留空格，全大写），不要解释。\n\n密文：\nKYV UVKVTKZMV VORDZEVU KYV SIFBVE NZEUFN REU EFKZTVU R JDRCC JZCMVI BVP CPZEX SVJZUV KYV YVRMP TLIKRZE",
+  "files": {},
+  "responses": [
+    {
+      "content": "",
+      "tool_calls": [
+        {
+          "id": "call_trace_1",
+          "type": "function",
+          "function": {
+            "name": "run_python",
+            "arguments": "{\"code\": \"s=\\\"KYV UVKVTKZMV VORDZEVU KYV SIFBVE NZEUFN REU EFKZTVU R JDRCC JZCMVI BVP CPZEX SVJZUV KYV YVRMP TLIKRZE\\\"\\nfor sh in range(26):\\n    t=''.join(chr((ord(c)-65+sh)%26+65) if c.isalpha() else c for c in s)\\n    print(sh, t)\\n\"}"
+          }
+        }
+      ],
+      "usage": {
+        "prompt_tokens": 48,
+        "completion_tokens": 49,
+        "total_tokens": 97
+      }
+    },
+    {
+      "content": "THE DETECTIVE EXAMINED THE BROKEN WINDOW AND NOTICED A SMALL SILVER KEY LYING BESIDE THE HEAVY CURTAIN",
+      "usage": {
+        "prompt_tokens": 31,
+        "completion_tokens": 32,
+        "total_tokens": 63
+      }
+    },
+    {
+      "content": "{\"answer\": \"THE DETECTIVE EXAMINED THE BROKEN WINDOW AND NOTICED A SMALL SILVER KEY LYING BESIDE THE HEAVY CURTAIN\", \"evidence_ids\": [], \"unsupported_fields\": []}",
+      "usage": {
+        "prompt_tokens": 39,
+        "completion_tokens": 39,
+        "total_tokens": 78
+      }
+    }
+  ],
+  "expect": {
+    "answer": "THE DETECTIVE EXAMINED THE BROKEN WINDOW AND NOTICED A SMALL SILVER KEY LYING BESIDE THE HEAVY CURTAIN",
+    "grader": "exact"
+  },
+  "meta": {
+    "source": "desensitized-real-trace",
+    "origin": "heldout_runs/starter_v1/round_01_h01_crypto",
+    "frozen_model_outputs": true,
+    "sanitized": true,
+    "token_usage": "estimated_from_char_length",
+    "contract_turn": "skipped_by_default_fallback"
+  }
+}

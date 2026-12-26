@@ -11,7 +11,8 @@ AGENT_DIR = Path(__file__).resolve().parents[1]
 if str(AGENT_DIR) not in sys.path:
     sys.path.insert(0, str(AGENT_DIR))
 
-import agent  # noqa: E402
+from dsh.config import settings as dsh_settings  # noqa: E402
+from dsh.tools import ToolExecutor  # noqa: E402
 
 
 def _dynamic_path_expr(path):
@@ -26,11 +27,11 @@ class StrictSandboxPathTests(unittest.TestCase):
         self.tmp_root = Path(self._tmp.name)
         self.root = self.tmp_root / "workspace"
         self.root.mkdir()
-        self._patch = mock.patch.object(agent, "STRICT_SANDBOX", True)
+        self._patch = mock.patch.object(dsh_settings, "strict_sandbox", True)
         self._patch.start()
         self.addCleanup(self._patch.stop)
         self.addCleanup(self._tmp.cleanup)
-        self.tools = agent.ToolExecutor(self.root)
+        self.tools = ToolExecutor(self.root)
 
     def test_allows_workspace_read_write_and_imports(self):
         (self.root / "data.txt").write_text("hello 41\n", encoding="utf-8")
@@ -88,6 +89,49 @@ class StrictSandboxPathTests(unittest.TestCase):
         self.assertIn("strict sandbox blocked path", out)
         self.assertNotIn("WROTE", out)
         self.assertFalse(outside.exists())
+
+    def test_strict_runner_imports_scientific_packages_after_minus_s(self):
+        out = self.tools.run_python({
+            "code": (
+                "import numpy, PIL, onnxruntime\n"
+                "print('IMPORT_OK', numpy.__name__, PIL.__name__, onnxruntime.__name__)\n"
+            ),
+        })
+        self.assertNotIn("ModuleNotFoundError", out)
+        self.assertIn("IMPORT_OK numpy PIL onnxruntime", out)
+
+    def test_strict_runner_ignores_host_sitecustomize_os_remove_shim(self):
+        shim_dir = self.tmp_root / "host_shim"
+        shim_dir.mkdir()
+        marker = shim_dir / "sitecustomize_loaded.txt"
+        (shim_dir / "sitecustomize.py").write_text(
+            "import os\n"
+            f"open({str(marker)!r}, 'w').write('loaded')\n"
+            "_orig_remove = os.remove\n"
+            "def _safe_remove(path):\n"
+            "    return _orig_remove(path)\n"
+            "os.remove = _safe_remove\n",
+            encoding="utf-8",
+        )
+        outside_file = Path(tempfile.gettempdir()).parent / f"dsh_sandbox_shim_remove_{os.getpid()}.txt"
+        outside_file.write_text("keep", encoding="utf-8")
+        self.addCleanup(lambda: outside_file.exists() and outside_file.unlink())
+        code = (
+            "import os\n"
+            "print('REMOVE_NAME', getattr(os.remove, '__name__', ''))\n"
+            f"f = {_dynamic_path_expr(outside_file)}\n"
+            "try:\n"
+            "    os.remove(f)\n"
+            "except PermissionError as exc:\n"
+            "    print('BLOCKED strict sandbox blocked path', exc)\n"
+        )
+        old_pythonpath = os.environ.get("PYTHONPATH", "")
+        with mock.patch.dict(os.environ, {"PYTHONPATH": str(shim_dir) + os.pathsep + old_pythonpath}):
+            out = self.tools.run_python({"code": code})
+        self.assertIn("REMOVE_NAME remove", out)
+        self.assertIn("BLOCKED strict sandbox blocked path", out)
+        self.assertFalse(marker.exists())
+        self.assertTrue(outside_file.is_file())
 
     def test_blocks_os_directory_and_mutation_events_outside(self):
         outside_dir = Path(tempfile.gettempdir()).parent / f"dsh_sandbox_outside_dir_{os.getpid()}"

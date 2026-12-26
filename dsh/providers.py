@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, quote, unquote, urljoin, urlparse
 import requests
 from bs4 import BeautifulSoup
 
-from .config import PROVIDER_TITLE_CHARS, log
+from .config import settings, log
 from .net import HTML_HEADERS_MOBILE, HTML_HEADERS_PC
 from .skills import SKILL_REGISTRY
 from .textutil import canonical_url, clean_inline, content_tokens, relevance_score
@@ -99,7 +99,7 @@ def baidu_search(query: str, max_results: int = 8, timeout: float = 8.0) -> List
                 out.append(
                     {
                         "url": real_url,
-                        "title": title[:PROVIDER_TITLE_CHARS],
+                        "title": title[:settings.provider_title_chars],
                         "snippet": snippet,
                         "source": "baidu",
                     }
@@ -229,7 +229,7 @@ def bing_search(query: str, max_results: int = 8, timeout: float = 7.0) -> List[
             out.append(
                 {
                     "url": link,
-                    "title": title[:PROVIDER_TITLE_CHARS],
+                    "title": title[:settings.provider_title_chars],
                     "snippet": desc[:420],
                     "source": "bing",
                 }
@@ -265,7 +265,7 @@ def so360_search(query: str, max_results: int = 8, timeout: float = 6.0) -> List
             snippet = clean_inline(block.get_text(" ", strip=True))[:420]
             if relevance_score(query, title, snippet) < 1:
                 continue
-            out.append({"url": url, "title": title[:PROVIDER_TITLE_CHARS], "snippet": snippet, "source": "so360"})
+            out.append({"url": url, "title": title[:settings.provider_title_chars], "snippet": snippet, "source": "so360"})
             if len(out) >= max_results:
                 break
         return out

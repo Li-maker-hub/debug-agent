@@ -20,6 +20,12 @@ if str(CIPHER_DIR) not in sys.path:
     sys.path.insert(0, str(CIPHER_DIR))
 
 import agent  # noqa: E402
+import subprocess  # noqa: E402
+from dsh import answer as dsh_answer, config as dsh_config, decision as dsh_decision  # noqa: E402
+from dsh import fetching as dsh_fetching, loop as dsh_loop, model as dsh_model  # noqa: E402
+from dsh import net as dsh_net, providers as dsh_providers, sandbox as dsh_sandbox  # noqa: E402
+from dsh import skills as dsh_skills, tools as dsh_tools  # noqa: E402
+from dsh.config import settings as dsh_settings  # noqa: E402
 import chart  # noqa: E402
 import ciphers  # noqa: E402
 from agent_contract import (  # noqa: E402
@@ -87,30 +93,30 @@ class ConservativeCleanerTests(unittest.TestCase):
         q = "minimax 2026 年中期业绩当中，上市开支是多少美元？"
         c = derive_output_contract(q)
         raw = "5,733千美元（即573.3万美元）"
-        self.assertEqual(agent.clean_final_answer(raw, q, c), raw)
+        self.assertEqual(dsh_answer.clean_final_answer(raw, q, c), raw)
 
     def test_preserves_parentheses_and_aliases(self):
         q = "这一项的名称是什么？"
         c = derive_output_contract(q)
         raw = "《考工记》（《周礼·考工记》）"
-        self.assertEqual(agent.clean_final_answer(raw, q, c), raw)
+        self.assertEqual(dsh_answer.clean_final_answer(raw, q, c), raw)
 
     def test_preserves_code_layout(self):
         c = derive_output_contract("写一个 Python 函数计算两数之和。")
         raw = "```python\ndef add(a, b):\n    return a + b\n```"
-        self.assertEqual(agent.clean_final_answer(raw, "写一个 Python 函数计算两数之和。", c), raw)
+        self.assertEqual(dsh_answer.clean_final_answer(raw, "写一个 Python 函数计算两数之和。", c), raw)
 
     def test_strips_prefix_and_source_tail_when_not_requested(self):
         q = "《考工记》是什么？"
         c = derive_output_contract(q)
         raw = "Answer: 《考工记》 来源：https://example.com/x"
-        self.assertEqual(agent.clean_final_answer(raw, q, c), "《考工记》")
+        self.assertEqual(dsh_answer.clean_final_answer(raw, q, c), "《考工记》")
 
     def test_bare_field_contract_only(self):
         q = "它属于什么领域？"
         c = derive_output_contract(q)
         self.assertTrue(c.bare_field)
-        self.assertEqual(agent.clean_final_answer("生物学领域", q, c), "生物学")
+        self.assertEqual(dsh_answer.clean_final_answer("生物学领域", q, c), "生物学")
 
 
 class AnswerGateTests(unittest.TestCase):
@@ -316,15 +322,15 @@ class StrictSandboxTests(unittest.TestCase):
     def setUp(self):
         self._tmp = __import__("tempfile").TemporaryDirectory()
         self.root = Path(self._tmp.name)
-        self.tools = agent.ToolExecutor(self.root)
-        self._orig = agent.STRICT_SANDBOX
+        self.tools = dsh_tools.ToolExecutor(self.root)
+        self._orig = dsh_settings.strict_sandbox
 
     def tearDown(self):
-        agent.STRICT_SANDBOX = self._orig
+        dsh_settings.strict_sandbox = self._orig
         self._tmp.cleanup()
 
     def test_strict_mode_blocks_external_path(self):
-        agent.STRICT_SANDBOX = True
+        dsh_settings.strict_sandbox = True
         outside = Path(__file__).resolve()
         with self.assertRaises(ValueError):
             self.tools._resolve_path(str(outside))
@@ -332,14 +338,14 @@ class StrictSandboxTests(unittest.TestCase):
             self.tools._resolve_path("../escape.txt")
 
     def test_strict_mode_blocks_network_and_shell(self):
-        agent.STRICT_SANDBOX = True
+        dsh_settings.strict_sandbox = True
         self.assertIn("strict sandbox", self.tools.run_python({"code": "import requests; print(1)"}))
         self.assertIn("strict sandbox", self.tools.run_command({"command": "curl http://example.com"}))
         # Pure local computation is still available.
         self.assertEqual(self.tools.run_python({"code": "print(6*7)"}).strip(), "42")
 
     def test_python_command_routes_to_configured_interpreter(self):
-        agent.STRICT_SANDBOX = True
+        dsh_settings.strict_sandbox = True
         out = self.tools.run_command({"command": 'python -c "print(6*7)"'})
         self.assertEqual(out.strip(), "42")
         (self.root / "hello.py").write_text("import sys\nprint(sys.argv[1] if len(sys.argv)>1 else 'none')\n", encoding="utf-8")
@@ -347,7 +353,7 @@ class StrictSandboxTests(unittest.TestCase):
         self.assertEqual(out2.strip(), "ok")
 
     def test_pure_dsml_cleanup_returns_empty(self):
-        cleaned = agent.clean_final_answer("<|DSML|invoke name=\"web_fetch\"><|/DSML|>", "问题？")
+        cleaned = dsh_answer.clean_final_answer("<|DSML|invoke name=\"web_fetch\"><|/DSML|>", "问题？")
         self.assertEqual(cleaned, "")
 
     def test_numeric_only_enforced(self):
@@ -507,7 +513,7 @@ class WorkingMemoryTests(unittest.TestCase):
         messages.append({"role": "tool", "tool_call_id": "1", "content": long_tool})
         for i in range(6):
             messages.append({"role": "tool", "tool_call_id": str(i + 2), "content": "x" * 2500})
-        agent.trim_messages(messages, max_total_chars=12000)
+        dsh_loop.trim_messages(messages, max_total_chars=12000)
         self.assertIn("https://example.com/a", messages[2]["content"])
         self.assertIn("Query: test", messages[2]["content"])
 
@@ -519,8 +525,8 @@ class SecurityTests(unittest.TestCase):
             "http://172.31.255.255/", "http://192.168.1.1/", "http://169.254.169.254/",
             "http://[::1]/", "file:///etc/passwd",
         ]:
-            self.assertTrue(agent.is_private_host(url), url)
-        self.assertFalse(agent.is_private_host("https://8.8.8.8/"))
+            self.assertTrue(dsh_fetching.is_private_host(url), url)
+        self.assertFalse(dsh_fetching.is_private_host("https://8.8.8.8/"))
 
     def test_mixed_public_and_reserved_dns_is_allowed(self):
         infos = [
@@ -528,14 +534,14 @@ class SecurityTests(unittest.TestCase):
             (2, 1, 6, "", ("2001::1", 443, 0, 0)),
         ]
         with mock.patch("socket.getaddrinfo", return_value=infos):
-            self.assertFalse(agent.is_private_host("https://www.youtube.com/@example/videos"))
+            self.assertFalse(dsh_fetching.is_private_host("https://www.youtube.com/@example/videos"))
         all_private = [(2, 1, 6, "", ("10.0.0.8", 443))]
         with mock.patch("socket.getaddrinfo", return_value=all_private):
-            self.assertTrue(agent.is_private_host("https://internal.example/"))
+            self.assertTrue(dsh_fetching.is_private_host("https://internal.example/"))
 
     def test_redaction(self):
         raw = "Authorization: Bearer sk-secret1234567 Cookie: sid=abc; x=1 api_key=xyz https://x.test/a?token=abc"
-        cleaned = agent.redact_sensitive(raw, "sk-secret1234567")
+        cleaned = dsh_config.redact_sensitive(raw, "sk-secret1234567")
         self.assertNotIn("sk-secret1234567", cleaned)
         self.assertNotIn("sid=abc", cleaned)
         self.assertNotIn("api_key=xyz", cleaned)
@@ -544,13 +550,13 @@ class SecurityTests(unittest.TestCase):
 
     def test_plugin_search_jobs_uses_registry(self):
         fake = {"providers": {"dummy_provider": {"meta": {"timeout_s": 2}, "func": lambda q, max_results=1, timeout=1: []}}}
-        with mock.patch.dict(agent.SKILL_REGISTRY, fake, clear=True):
-            jobs = agent.plugin_search_jobs("test", 5)
+        with mock.patch.dict(dsh_skills.SKILL_REGISTRY, fake, clear=True):
+            jobs = dsh_providers.plugin_search_jobs("test", 5)
         self.assertEqual([name for name, _ in jobs], ["dummy_provider"])
 
     def test_task_score_provides_budgets(self):
         with tempfile.TemporaryDirectory() as td:
-            layer = agent.DecisionRecorder("计算 1+1", Path(td) / "decision.jsonl")
+            layer = dsh_decision.DecisionRecorder("计算 1+1", Path(td) / "decision.jsonl")
             scored = layer.score_task()
             self.assertIn("budgets", scored)
             self.assertIn("max_rounds", scored["budgets"])
@@ -559,10 +565,10 @@ class SecurityTests(unittest.TestCase):
 
     def test_strict_sandbox_path_and_provider_health(self):
         with tempfile.TemporaryDirectory() as td:
-            ex = agent.ToolExecutor(Path(td))
+            ex = dsh_tools.ToolExecutor(Path(td))
             self.assertTrue(ex.write_file({"path": "../escape.txt", "content": "x"}).startswith("ERROR:"))
             self.assertTrue(ex.read_file({"path": "../escape.txt"}).startswith("ERROR:"))
-            with mock.patch.object(agent, "STRICT_SANDBOX", True):
+            with mock.patch.object(dsh_settings, "strict_sandbox", True):
                 self.assertIn("strict sandbox", ex.run_python({"code": "import requests"}))
             ex._note_provider_result("p", False)
             ex._note_provider_result("p", False)
@@ -584,15 +590,15 @@ class EndToEndGateTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.old_cwd = os.getcwd()
         os.chdir(self._tmp.name)
-        self._orig_started = agent.STARTED
-        agent.STARTED = time.time()
-        self._patch_discover = mock.patch.object(agent, "discover_model", return_value="fake-model")
-        self._patch_log = mock.patch.object(agent, "log", lambda *a, **k: None)
+        self._orig_started = dsh_settings.started
+        dsh_settings.started = time.time()
+        self._patch_discover = mock.patch.object(dsh_loop, "discover_model", return_value="fake-model")
+        self._patch_log = mock.patch.object(dsh_loop, "log", lambda *a, **k: None)
         self._patch_discover.start()
         self._patch_log.start()
 
     def tearDown(self):
-        agent.STARTED = self._orig_started
+        dsh_settings.started = self._orig_started
         self._patch_discover.stop()
         self._patch_log.stop()
         os.chdir(self.old_cwd)
@@ -600,8 +606,8 @@ class EndToEndGateTests(unittest.TestCase):
 
     def _run_with_replies(self, prompt, replies):
         responses = [{"content": text, "tool_calls": []} for text in replies]
-        with mock.patch.object(agent, "call_model", side_effect=responses):
-            return agent.run_agent("http://unused", "key", prompt)
+        with mock.patch.object(dsh_loop, "call_model", side_effect=responses):
+            return dsh_loop.run_agent("http://unused", "key", prompt)
 
     def test_finalizer_invalid_json_cannot_bypass_gate(self):
         prompt = "回答 1+1 的结果。只输出 JSON，不要解释。"
@@ -659,9 +665,9 @@ class EndToEndGateTests(unittest.TestCase):
 
         debug_dir = Path(self._tmp.name) / "debug"
         debug_dir.mkdir(exist_ok=True)
-        with mock.patch.object(agent, "call_model", side_effect=fake_call), \
+        with mock.patch.object(dsh_loop, "call_model", side_effect=fake_call), \
                 mock.patch.dict(os.environ, {"HB_AGENT_DEBUG_DIR": str(debug_dir)}):
-            answer, _outputs, _trace, gate = agent.run_agent("http://unused", "key", prompt)
+            answer, _outputs, _trace, gate = dsh_loop.run_agent("http://unused", "key", prompt)
         self.assertEqual(answer, '{"answer": 2}')
         self.assertTrue(gate["ok"])
         self.assertGreaterEqual(len(calls), 4)
@@ -744,7 +750,7 @@ class Round2TraceRegressionTests(unittest.TestCase):
             '<meta property="og:image" content="https://cdn.example/chart.png">'
             '</body></html>'
         )
-        urls = agent.ToolExecutor._html_image_urls(html, "https://www.fast.ai/posts/2018-07-02-adam-weight-decay.html")
+        urls = dsh_tools.ToolExecutor._html_image_urls(html, "https://www.fast.ai/posts/2018-07-02-adam-weight-decay.html")
         self.assertIn("https://wx1.sinaimg.cn/middle/fan.jpg", urls)
         self.assertIn("https://www.fast.ai/images/compare_acc.png", urls)
         self.assertIn("https://cdn.example/chart.png", urls)
@@ -837,8 +843,8 @@ class Round3TraceRegressionTests(unittest.TestCase):
 
     def test_strict_sandbox_allows_regex_escapes_and_blocks_real_path(self):
         with tempfile.TemporaryDirectory() as td:
-            ex = agent.ToolExecutor(Path(td))
-            with mock.patch.object(agent, "STRICT_SANDBOX", True):
+            ex = dsh_tools.ToolExecutor(Path(td))
+            with mock.patch.object(dsh_settings, "strict_sandbox", True):
                 code = "import re\nprint(re.findall(r'2026-\\d\\d-\\d\\d \\d\\d:\\d\\d', '2026-09-01 10:20'))"
                 out = ex.run_python({"code": code})
                 self.assertNotIn("strict sandbox", out)
@@ -854,7 +860,7 @@ class Round3TraceRegressionTests(unittest.TestCase):
             {"role": "assistant", "content": ""},
             {"role": "tool", "tool_call_id": "2", "content": "URL: https://b.test/y\n" + "最新" * 300},
         ]
-        collapsed = agent.collapse_old_tool_messages(messages, keep_last=1)
+        collapsed = dsh_loop.collapse_old_tool_messages(messages, keep_last=1)
         self.assertEqual(collapsed, 1)
         self.assertTrue(messages[2]["content"].startswith("[earlier tool output archived"))
         self.assertIn("https://a.test/x", messages[2]["content"])
@@ -862,12 +868,12 @@ class Round3TraceRegressionTests(unittest.TestCase):
 
     def test_date_span_hint_reports_rolling_window(self):
         text = "2026-11-03 文章一\n2026-11-20 文章二\n2026-12-25 文章三"
-        self.assertEqual(agent.date_span_hint(text), "Date span in page: 2026-11-03 .. 2026-12-25 (3 dates)\n")
-        self.assertEqual(agent.date_span_hint("没有日期"), "")
+        self.assertEqual(dsh_net.date_span_hint(text), "Date span in page: 2026-11-03 .. 2026-12-25 (3 dates)\n")
+        self.assertEqual(dsh_net.date_span_hint("没有日期"), "")
 
     def test_identical_short_js_shell_marks_domain_dead(self):
         with tempfile.TemporaryDirectory() as td:
-            ex = agent.ToolExecutor(Path(td))
+            ex = dsh_tools.ToolExecutor(Path(td))
             shell = b"<html><body><div id='app'>loading</div><script>var x=1;</script></body></html>"
 
             def fake_read(url, timeout=14.0):
@@ -876,8 +882,8 @@ class Round3TraceRegressionTests(unittest.TestCase):
                     "raw": shell,
                 }
 
-            with mock.patch.object(agent, "is_private_host", return_value=False), \
-                    mock.patch.object(ex, "_read_response", side_effect=fake_read):
+            with mock.patch.object(dsh_fetching, "is_private_host", return_value=False), \
+                    mock.patch.object(ex.fetch, "_read_response", side_effect=fake_read):
                 out1 = ex.fetch_one("https://www.douyin.com/video/1001")
                 out2 = ex.fetch_one("https://www.douyin.com/video/1002")
             self.assertNotIn("identical short/JS-shell", out1)
@@ -992,17 +998,17 @@ class Round4TraceRegressionTests(unittest.TestCase):
             ' window.location.replace(redirect);</script></body></html>'
         )
         self.assertEqual(
-            agent.extract_client_redirect(shell, "https://www.fast.ai/2018/07/02/adam-weight-decay/"),
+            dsh_net.extract_client_redirect(shell, "https://www.fast.ai/2018/07/02/adam-weight-decay/"),
             "https://www.fast.ai/posts/2018-07-02-adam-weight-decay.html",
         )
         meta = '<meta http-equiv="refresh" content="0; url=/new/page">'
         self.assertEqual(
-            agent.extract_client_redirect(meta, "https://example.com/old/page"),
+            dsh_net.extract_client_redirect(meta, "https://example.com/old/page"),
             "https://example.com/new/page",
         )
-        self.assertEqual(agent.extract_client_redirect("<html>plain</html>", "https://example.com"), "")
+        self.assertEqual(dsh_net.extract_client_redirect("<html>plain</html>", "https://example.com"), "")
         self.assertEqual(
-            agent.extract_client_redirect(
+            dsh_net.extract_client_redirect(
                 '<script>window.location.href="http://127.0.0.1/private"</script>',
                 "https://example.com/a",
             ),
@@ -1011,7 +1017,7 @@ class Round4TraceRegressionTests(unittest.TestCase):
 
     def test_fetch_follows_same_site_js_redirect_shell(self):
         with tempfile.TemporaryDirectory() as td:
-            ex = agent.ToolExecutor(Path(td))
+            ex = dsh_tools.ToolExecutor(Path(td))
             shell = (
                 b'<html><head><title>Redirect</title></head><body><script>'
                 b'var redirects = {"":"../../../../posts/2018-07-02-adam-weight-decay.html"};'
@@ -1036,8 +1042,8 @@ class Round4TraceRegressionTests(unittest.TestCase):
                     "raw": full,
                 }
 
-            with mock.patch.object(agent, "is_private_host", return_value=False), \
-                    mock.patch.object(ex, "_read_response", side_effect=fake_read):
+            with mock.patch.object(dsh_fetching, "is_private_host", return_value=False), \
+                    mock.patch.object(ex.fetch, "_read_response", side_effect=fake_read):
                 out = ex.fetch_one("https://www.fast.ai/2018/07/02/adam-weight-decay/")
             self.assertIn("Client redirect:", out)
             self.assertIn("https://www.fast.ai/posts/2018-07-02-adam-weight-decay.html", out)
@@ -1090,7 +1096,7 @@ class Round4TraceRegressionTests(unittest.TestCase):
             draw.line([(55, 80), (395, 170)], fill=(245, 130, 20), width=4)
             draw.line([(55, 165), (395, 55)], fill=(25, 110, 240), width=4)
             im.save(Path(td) / "chart.png")
-            ex = agent.ToolExecutor(Path(td))
+            ex = dsh_tools.ToolExecutor(Path(td))
             note = ex._auto_chart_after_low_ocr(
                 "import ocr\nprint(ocr.ocr_image('chart.png'))",
                 "OCR [auto=(0.1,0,0.9,1)] 2 line(s):\ny=  80 conf=0.70  7\ny= 328 conf=1.00  51015202530",
@@ -1118,13 +1124,13 @@ class Round4TraceRegressionTests(unittest.TestCase):
             old = os.getcwd()
             os.chdir(td)
             try:
-                agent.STARTED = time.time()
+                dsh_settings.started = time.time()
                 debug_dir = Path(td) / "debug"
-                with mock.patch.object(agent, "discover_model", return_value="fake-model"), \
-                        mock.patch.object(agent, "log", lambda *a, **k: None), \
-                        mock.patch.object(agent, "call_model", side_effect=fake_call), \
+                with mock.patch.object(dsh_loop, "discover_model", return_value="fake-model"), \
+                        mock.patch.object(dsh_loop, "log", lambda *a, **k: None), \
+                        mock.patch.object(dsh_loop, "call_model", side_effect=fake_call), \
                         mock.patch.dict(os.environ, {"HB_AGENT_DEBUG_DIR": str(debug_dir)}):
-                    answer, _outputs, _trace, gate = agent.run_agent(
+                    answer, _outputs, _trace, gate = dsh_loop.run_agent(
                         "http://unused", "key", "某站点上的具体数字是多少？",
                     )
                 self.assertEqual(answer, "无法确定")
@@ -1181,15 +1187,15 @@ class Round4TraceRegressionTests(unittest.TestCase):
             old = os.getcwd()
             os.chdir(td)
             try:
-                agent.STARTED = time.time()
+                dsh_settings.started = time.time()
                 debug_dir = Path(td) / "debug"
-                with mock.patch.object(agent, "discover_model", return_value="fake-model"), \
-                        mock.patch.object(agent, "log", lambda *a, **k: None), \
-                        mock.patch.object(agent, "call_model", side_effect=fake_call), \
-                        mock.patch.object(agent.ToolExecutor, "fetch_one", fake_fetch), \
-                        mock.patch.object(agent.ToolExecutor, "run_python", fake_run_python), \
+                with mock.patch.object(dsh_loop, "discover_model", return_value="fake-model"), \
+                        mock.patch.object(dsh_loop, "log", lambda *a, **k: None), \
+                        mock.patch.object(dsh_loop, "call_model", side_effect=fake_call), \
+                        mock.patch.object(dsh_fetching.FetchService, "fetch_one", fake_fetch), \
+                        mock.patch.object(dsh_tools.ToolExecutor, "run_python", fake_run_python), \
                         mock.patch.dict(os.environ, {"HB_AGENT_DEBUG_DIR": str(debug_dir)}):
-                    answer, _outputs, _trace, gate = agent.run_agent(
+                    answer, _outputs, _trace, gate = dsh_loop.run_agent(
                         "http://unused", "key",
                         "王者世界包打听 2026 年 11 月粉丝互动榜第一名是谁？",
                     )
@@ -1244,7 +1250,7 @@ class Round5TwentyTaskRegressionTests(unittest.TestCase):
 
     def test_fetch_one_plain_text_saves_full_file_and_reports_full_length(self):
         with tempfile.TemporaryDirectory() as td:
-            ex = agent.ToolExecutor(Path(td))
+            ex = dsh_tools.ToolExecutor(Path(td))
             full_text = "Alice and the white rabbit.\n" * 6000
             raw = full_text.encode("utf-8")
             self.assertGreater(len(full_text), 150000)
@@ -1256,8 +1262,8 @@ class Round5TwentyTaskRegressionTests(unittest.TestCase):
                 }
 
             url = "https://www.gutenberg.org/cache/epub/11/pg11.txt"
-            with mock.patch.object(agent, "is_private_host", return_value=False), \
-                    mock.patch.object(ex, "_read_response", side_effect=fake_read):
+            with mock.patch.object(dsh_fetching, "is_private_host", return_value=False), \
+                    mock.patch.object(ex.fetch, "_read_response", side_effect=fake_read):
                 out = ex.fetch_one(url, "", 200000)
                 small = ex.fetch_one(url, "", 5000)
             self.assertIn(f"Full length: {len(full_text)} chars", out)
@@ -1272,7 +1278,7 @@ class Round5TwentyTaskRegressionTests(unittest.TestCase):
 
     def test_fetch_one_html_reports_full_length_and_saved_file(self):
         with tempfile.TemporaryDirectory() as td:
-            ex = agent.ToolExecutor(Path(td))
+            ex = dsh_tools.ToolExecutor(Path(td))
             html_body = "<html><head><title>Demo</title></head><body><p>Hello world</p></body></html>"
 
             def fake_read(url, timeout=12.0):
@@ -1281,16 +1287,16 @@ class Round5TwentyTaskRegressionTests(unittest.TestCase):
                     "content_type": "text/html; charset=utf-8", "raw": html_body.encode("utf-8"),
                 }
 
-            with mock.patch.object(agent, "is_private_host", return_value=False), \
-                    mock.patch.object(ex, "_read_response", side_effect=fake_read):
+            with mock.patch.object(dsh_fetching, "is_private_host", return_value=False), \
+                    mock.patch.object(ex.fetch, "_read_response", side_effect=fake_read):
                 out = ex.fetch_one("https://example.com/demo.html", "", 200000)
             self.assertIn(f"Full length: {len(html_body)} chars", out)
             self.assertIn("Saved:", out)
 
     def test_strict_sandbox_allows_urllib_parse_and_blocks_network_imports(self):
         with tempfile.TemporaryDirectory() as td:
-            ex = agent.ToolExecutor(Path(td))
-            with mock.patch.object(agent, "STRICT_SANDBOX", True):
+            ex = dsh_tools.ToolExecutor(Path(td))
+            with mock.patch.object(dsh_settings, "strict_sandbox", True):
                 allowed = ex.run_python(
                     {"code": "import urllib.parse; print(urllib.parse.quote('a b'))"}
                 )
@@ -1309,14 +1315,14 @@ class Round5TwentyTaskRegressionTests(unittest.TestCase):
 
     def test_list_files_missing_directory_is_not_tool_error(self):
         with tempfile.TemporaryDirectory() as td:
-            ex = agent.ToolExecutor(Path(td))
+            ex = dsh_tools.ToolExecutor(Path(td))
             out = ex.list_files({"path": "missing_dir"})
             self.assertFalse(out.startswith("ERROR"), out)
             self.assertIn("directory not found", out)
             self.assertTrue(classify_tool_result(out)["ok"], out)
 
     def test_skill_index_is_exposed_on_demand(self):
-        block = agent.skills_prompt_block("任意任务", [])
+        block = dsh_skills.skills_prompt_block("任意任务", [])
         self.assertIn("Skill index", block)
         self.assertIn("use_skill(name)", block)
         self.assertIn("attachment_clues", block)
@@ -1324,7 +1330,7 @@ class Round5TwentyTaskRegressionTests(unittest.TestCase):
     def test_crawl_saves_pages_and_index_with_same_domain_bfs(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            ex = agent.ToolExecutor(root)
+            ex = dsh_tools.ToolExecutor(root)
             pages = {
                 "https://example.com/list": (
                     "<html><head><title>List</title></head><body>"
@@ -1347,8 +1353,8 @@ class Round5TwentyTaskRegressionTests(unittest.TestCase):
                     "content_type": "text/html", "raw": html_page.encode("utf-8"),
                 }
 
-            with mock.patch.object(agent, "is_private_host", return_value=False), \
-                    mock.patch.object(ex, "_read_response", side_effect=fake_read):
+            with mock.patch.object(dsh_fetching, "is_private_host", return_value=False), \
+                    mock.patch.object(ex.fetch, "_read_response", side_effect=fake_read):
                 out = ex.crawl({"url": "https://example.com/list", "max_pages": 3, "same_domain": True})
             self.assertTrue(out.startswith("pages=3 "), out)
             self.assertIn("links=3", out)
@@ -1366,14 +1372,14 @@ class Round5TwentyTaskRegressionTests(unittest.TestCase):
 
     def test_web_fetch_eight_urls_and_optional_post_headers(self):
         with tempfile.TemporaryDirectory() as td:
-            ex = agent.ToolExecutor(Path(td))
+            ex = dsh_tools.ToolExecutor(Path(td))
             seen = []
 
             def fake_fetch(url, focus="", max_chars=0, post_data=None, headers=None):
                 seen.append((url, post_data, headers))
                 return f"R:{url}"
 
-            with mock.patch.object(ex, "fetch_one", side_effect=fake_fetch):
+            with mock.patch.object(ex.fetch, "fetch_one", side_effect=fake_fetch):
                 ex.web_fetch({"urls": [f"https://example.com/{i}" for i in range(10)]})
                 self.assertEqual(len(seen), 8)
                 seen.clear()
@@ -1383,10 +1389,10 @@ class Round5TwentyTaskRegressionTests(unittest.TestCase):
                     "headers": {"X-Test": "1"},
                 })
             self.assertEqual(seen[0], ("https://example.com/api", {"q": "x"}, {"X-Test": "1"}))
-            names = {t["function"]["name"] for t in agent.TOOLS}
+            names = {t["function"]["name"] for t in dsh_tools.TOOLS}
             self.assertIn("crawl", names)
             web_fetch_schema = next(
-                t for t in agent.TOOLS if t["function"]["name"] == "web_fetch"
+                t for t in dsh_tools.TOOLS if t["function"]["name"] == "web_fetch"
             )
             props = web_fetch_schema["function"]["parameters"]["properties"]
             self.assertIn("post_data", props)
@@ -1449,10 +1455,10 @@ class Round5TwentyTaskRegressionTests(unittest.TestCase):
     def test_strict_sandbox_command_hardening_and_path_containment(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            ex = agent.ToolExecutor(root)
+            ex = dsh_tools.ToolExecutor(root)
             self.assertTrue(ex._path_within_root(str(root / "a.txt")))
             self.assertFalse(ex._path_within_root(str(root) + "2\\x.txt"))
-            with mock.patch.object(agent, "STRICT_SANDBOX", True):
+            with mock.patch.object(dsh_settings, "strict_sandbox", True):
                 for cmd in (
                     "type ..\\secret.txt",
                     "echo hi && echo bye",
@@ -1474,11 +1480,11 @@ class Round5TwentyTaskRegressionTests(unittest.TestCase):
         self.assertFalse(derive_output_contract("打开 https://example.com/category/list 看看").bare_field)
         self.assertTrue(derive_output_contract("它属于什么领域？").bare_field)
         for text in ("HTTP 500 oops", "invalid tool call", "ERROR: x", "[exit_code=1]\nboom", "no results found", ""):
-            self.assertTrue(agent._tool_result_failed(text), text)
-            self.assertEqual(agent._tool_result_failed(text), not classify_tool_result(text)["ok"])
+            self.assertTrue(dsh_decision._tool_result_failed(text), text)
+            self.assertEqual(dsh_decision._tool_result_failed(text), not classify_tool_result(text)["ok"])
         with tempfile.TemporaryDirectory() as td:
-            short = agent.DecisionRecorder("请说明这张表", Path(td) / "a.jsonl").score_task()["score"]
-            word = agent.DecisionRecorder("请说明这张表格", Path(td) / "b.jsonl").score_task()["score"]
+            short = dsh_decision.DecisionRecorder("请说明这张表", Path(td) / "a.jsonl").score_task()["score"]
+            word = dsh_decision.DecisionRecorder("请说明这张表格", Path(td) / "b.jsonl").score_task()["score"]
             self.assertGreater(word - short, 0.1)
 
 
@@ -1553,15 +1559,15 @@ class Round6CryptoAndTimeoutRegressionTests(unittest.TestCase):
             fake_now[0] += float(timeout)
             raise TimeoutError(f"{label} exceeded wall-clock timeout {timeout:.1f}s")
 
-        with mock.patch.object(agent.time, "time", side_effect=lambda: fake_now[0]), \
+        with mock.patch.object(time, "time", side_effect=lambda: fake_now[0]), \
                 mock.patch.object(
-                    agent.time, "sleep",
+                    time, "sleep",
                     side_effect=lambda s: fake_now.__setitem__(0, fake_now[0] + float(s)),
                 ), \
-                mock.patch.object(agent, "run_with_hard_timeout", side_effect=fake_hard_timeout), \
-                mock.patch.object(agent, "log", side_effect=lambda m: logs.append(str(m))):
+                mock.patch.object(dsh_model, "run_with_hard_timeout", side_effect=fake_hard_timeout), \
+                mock.patch.object(dsh_model, "log", side_effect=lambda m: logs.append(str(m))):
             with self.assertRaises(RuntimeError):
-                agent.call_model(
+                dsh_model.call_model(
                     "http://unused", "key", "fake-model",
                     [{"role": "user", "content": "hi"}],
                     timeout=30.0, retries=1, deadline=1090.0,
@@ -1578,7 +1584,7 @@ class Round6CryptoAndTimeoutRegressionTests(unittest.TestCase):
 
     def test_run_agent_slow_model_respects_hard_deadline_and_marks_model_unavailable(self):
         old_cwd = os.getcwd()
-        old_started = agent.STARTED
+        old_started = dsh_settings.started
         fake_now = [1000.0]
         calls = []
         logs = []
@@ -1592,19 +1598,19 @@ class Round6CryptoAndTimeoutRegressionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             os.chdir(td)
             try:
-                with mock.patch.object(agent.time, "time", side_effect=lambda: fake_now[0]), \
-                        mock.patch.object(agent, "STARTED", 1000.0), \
-                        mock.patch.object(agent, "discover_model", return_value="fake-model"), \
-                        mock.patch.object(agent, "call_model", side_effect=slow_fail), \
-                        mock.patch.object(agent, "log", side_effect=lambda m: logs.append(str(m))):
-                    answer, _outputs, _trace, gate = agent.run_agent(
+                with mock.patch.object(time, "time", side_effect=lambda: fake_now[0]), \
+                        mock.patch.object(dsh_settings, "started", 1000.0), \
+                        mock.patch.object(dsh_loop, "discover_model", return_value="fake-model"), \
+                        mock.patch.object(dsh_loop, "call_model", side_effect=slow_fail), \
+                        mock.patch.object(dsh_loop, "log", side_effect=lambda m: logs.append(str(m))):
+                    answer, _outputs, _trace, gate = dsh_loop.run_agent(
                         "http://unused", "key", "2024 年诺贝尔文学奖是谁？"
                     )
             finally:
                 os.chdir(old_cwd)
-                agent.STARTED = old_started
+                dsh_settings.started = old_started
         simulated_elapsed = fake_now[0] - 1000.0
-        self.assertLessEqual(simulated_elapsed, agent.HARD_DEADLINE_SECONDS + 2.0)
+        self.assertLessEqual(simulated_elapsed, dsh_settings.hard_deadline_seconds + 2.0)
         self.assertTrue(calls)
         self.assertTrue(all(t >= 44.0 for t in calls), calls)
         self.assertFalse(any(calls[i] == calls[i + 1] == 30.0 for i in range(len(calls) - 1)))
@@ -1632,13 +1638,13 @@ class Round6CryptoAndTimeoutRegressionTests(unittest.TestCase):
             def fake_print(*args, **kwargs):
                 printed.append(" ".join(str(a) for a in args))
 
-            with mock.patch.object(agent, "parse_args", return_value=("http://unused", "key", "hi")), \
+            with mock.patch.object(dsh_model, "parse_args", return_value=("http://unused", "key", "hi")), \
                     mock.patch.object(
-                        agent, "run_agent",
+                        dsh_loop, "run_agent",
                         return_value=("模型服务超时，无法完成推理（model_unavailable）", [], trace_path, gate),
                     ), \
                     mock.patch("builtins.print", side_effect=fake_print), \
-                    mock.patch.object(agent.sys.stdout, "flush", lambda: None):
+                    mock.patch.object(sys.stdout, "flush", lambda: None):
                 rc = agent.main()
         self.assertEqual(rc, 0)
         output = "\n".join(printed)
@@ -1660,8 +1666,8 @@ class Round7IPv4PreferenceTests(unittest.TestCase):
                 return [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2001:db8::1", 80, 0, 0))]
             raise AssertionError("AF_UNSPEC should not be used when a family resolves")
 
-        with mock.patch.object(agent, "_ORIGINAL_GETADDRINFO", side_effect=fake_original):
-            res = agent._prefer_ipv4_getaddrinfo("example.com", 80, 0, socket.SOCK_STREAM)
+        with mock.patch.object(dsh_net, "_ORIGINAL_GETADDRINFO", side_effect=fake_original):
+            res = dsh_net._prefer_ipv4_getaddrinfo("example.com", 80, 0, socket.SOCK_STREAM)
         self.assertEqual(calls, [socket.AF_INET, socket.AF_INET6])
         self.assertEqual([r[0] for r in res], [socket.AF_INET, socket.AF_INET6])
         self.assertEqual(res[0][4][0], "1.2.3.4")
@@ -1677,16 +1683,16 @@ class Round7IPv4PreferenceTests(unittest.TestCase):
                 return [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2001:db8::2", 443, 0, 0))]
             raise socket.gaierror("not found")
 
-        with mock.patch.object(agent, "_ORIGINAL_GETADDRINFO", side_effect=fake_v6_only):
-            res6 = agent._prefer_ipv4_getaddrinfo("v6.example", 443, socket.AF_UNSPEC, socket.SOCK_STREAM)
+        with mock.patch.object(dsh_net, "_ORIGINAL_GETADDRINFO", side_effect=fake_v6_only):
+            res6 = dsh_net._prefer_ipv4_getaddrinfo("v6.example", 443, socket.AF_UNSPEC, socket.SOCK_STREAM)
         self.assertEqual([r[0] for r in res6], [socket.AF_INET6])
         self.assertEqual(calls, [socket.AF_INET, socket.AF_INET6])
 
         # Explicit family is passed through untouched.
         calls.clear()
         marker = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("1.2.3.4", 80))]
-        with mock.patch.object(agent, "_ORIGINAL_GETADDRINFO", return_value=marker):
-            res4 = agent._prefer_ipv4_getaddrinfo("example.com", 80, socket.AF_INET, socket.SOCK_STREAM)
+        with mock.patch.object(dsh_net, "_ORIGINAL_GETADDRINFO", return_value=marker):
+            res4 = dsh_net._prefer_ipv4_getaddrinfo("example.com", 80, socket.AF_INET, socket.SOCK_STREAM)
         self.assertEqual(res4, marker)
 
         # Both families failing falls back to the original AF_UNSPEC call for errors.
@@ -1696,14 +1702,14 @@ class Round7IPv4PreferenceTests(unittest.TestCase):
             calls.append(family)
             raise socket.gaierror("name not resolved")
 
-        with mock.patch.object(agent, "_ORIGINAL_GETADDRINFO", side_effect=fake_fail):
+        with mock.patch.object(dsh_net, "_ORIGINAL_GETADDRINFO", side_effect=fake_fail):
             with self.assertRaises(socket.gaierror):
-                agent._prefer_ipv4_getaddrinfo("missing.example", 80, 0, socket.SOCK_STREAM)
+                dsh_net._prefer_ipv4_getaddrinfo("missing.example", 80, 0, socket.SOCK_STREAM)
         self.assertEqual(calls, [socket.AF_INET, socket.AF_INET6, 0])
 
     def test_socket_getaddrinfo_wrapper_is_installed(self):
         self.assertTrue(getattr(socket.getaddrinfo, "_hb_ipv4_first", False))
-        self.assertIs(socket.getaddrinfo, agent._prefer_ipv4_getaddrinfo)
+        self.assertIs(socket.getaddrinfo, dsh_net._prefer_ipv4_getaddrinfo)
 
     def test_call_model_uses_three_second_connect_timeout(self):
         captured = {}
@@ -1719,9 +1725,9 @@ class Round7IPv4PreferenceTests(unittest.TestCase):
             captured["timeout"] = timeout
             return FakeResp()
 
-        with mock.patch.object(agent.requests, "post", side_effect=fake_post), \
-                mock.patch.object(agent, "run_with_hard_timeout", side_effect=lambda fn, timeout, label="operation": fn()):
-            out = agent.call_model(
+        with mock.patch.object(dsh_model.requests, "post", side_effect=fake_post), \
+                mock.patch.object(dsh_model, "run_with_hard_timeout", side_effect=lambda fn, timeout, label="operation": fn()):
+            out = dsh_model.call_model(
                 "http://unused/v1", "key", "fake-model",
                 [{"role": "user", "content": "hi"}], timeout=30.0,
             )
@@ -1775,13 +1781,13 @@ class Round8ContractFinalizerCrawlTests(unittest.TestCase):
             old = os.getcwd()
             os.chdir(td)
             try:
-                agent.STARTED = time.time()
+                dsh_settings.started = time.time()
                 debug_dir = Path(td) / "debug"
-                with mock.patch.object(agent, "discover_model", return_value="fake-model"), \
-                        mock.patch.object(agent, "log", lambda *a, **k: None), \
-                        mock.patch.object(agent, "call_model", side_effect=fake_call), \
+                with mock.patch.object(dsh_loop, "discover_model", return_value="fake-model"), \
+                        mock.patch.object(dsh_loop, "log", lambda *a, **k: None), \
+                        mock.patch.object(dsh_loop, "call_model", side_effect=fake_call), \
                         mock.patch.dict(os.environ, {"HB_AGENT_DEBUG_DIR": str(debug_dir)}):
-                    answer, _outputs, _trace, gate = agent.run_agent("http://unused", "key", prompt)
+                    answer, _outputs, _trace, gate = dsh_loop.run_agent("http://unused", "key", prompt)
                 self.assertEqual(answer, "2")
                 self.assertTrue(gate["ok"], gate)
                 self.assertGreaterEqual(len(calls), 3)
@@ -1796,7 +1802,7 @@ class Round8ContractFinalizerCrawlTests(unittest.TestCase):
             finally:
                 os.chdir(old)
 
-    def test_empty_finalizer_recovers_tool_candidate_and_overrides_conflict(self):
+    def test_empty_finalizer_records_conflict_without_overriding_direct_answer(self):
         prompt = "计算 6*7 的结果。只输出数字，不要解释。"
         calls = []
 
@@ -1820,24 +1826,70 @@ class Round8ContractFinalizerCrawlTests(unittest.TestCase):
             old = os.getcwd()
             os.chdir(td)
             try:
-                agent.STARTED = time.time()
+                dsh_settings.started = time.time()
                 debug_dir = Path(td) / "debug"
-                with mock.patch.object(agent, "discover_model", return_value="fake-model"), \
-                        mock.patch.object(agent, "log", lambda *a, **k: None), \
-                        mock.patch.object(agent, "call_model", side_effect=fake_call), \
-                        mock.patch.object(agent.ToolExecutor, "run_python", return_value="42"), \
+                with mock.patch.object(dsh_loop, "discover_model", return_value="fake-model"), \
+                        mock.patch.object(dsh_loop, "log", lambda *a, **k: None), \
+                        mock.patch.object(dsh_loop, "call_model", side_effect=fake_call), \
+                        mock.patch.object(dsh_tools.ToolExecutor, "run_python", return_value="42"), \
                         mock.patch.dict(os.environ, {"HB_AGENT_DEBUG_DIR": str(debug_dir)}):
-                    answer, _outputs, _trace, gate = agent.run_agent("http://unused", "key", prompt)
-                self.assertEqual(answer, "42")
+                    answer, _outputs, _trace, gate = dsh_loop.run_agent("http://unused", "key", prompt)
+                self.assertEqual(answer, "99")
                 self.assertTrue(gate["ok"], gate)
+                conflicts = gate.get("candidate_conflicts") or []
+                self.assertTrue(
+                    any(set(c.get("sources") or []) == {"computed_candidate", "final_answer"}
+                        and "42" in c.get("candidates", []) and "99" in c.get("candidates", [])
+                        for c in conflicts),
+                    gate,
+                )
                 self.assertEqual(calls[3].get("max_tokens"), 16384)
                 summaries = sorted(debug_dir.glob("summary_*.json"), key=lambda p: p.stat().st_mtime)
                 summary = json.loads(summaries[-1].read_text(encoding="utf-8"))
-                self.assertTrue(summary["finalization"]["finalizer_override"])
-                self.assertTrue(summary["finalizer_override"])
+                self.assertFalse(summary["finalization"]["finalizer_override"])
+                self.assertFalse(summary["finalizer_override"])
                 phases = {c.get("phase") for c in summary.get("llm_calls", [])}
                 self.assertIn("finalizer_length_retry", phases)
                 self.assertIn("compact_finalizer", phases)
+            finally:
+                os.chdir(old)
+
+    def test_direct_and_chain_conflict_keeps_direct_and_records_candidate_conflict(self):
+        prompt = "求最短路径长度。题面保证不存在负权环。只输出数字。"
+        calls = []
+
+        def fake_call(base_url, key, model, messages, **kwargs):
+            calls.append({"messages": messages, "kwargs": kwargs})
+            if len(calls) == 1:
+                return {
+                    "content": "",
+                    "tool_calls": [{
+                        "id": "call_1", "type": "function",
+                        "function": {"name": "run_python", "arguments": json.dumps({"code": "print('chain sum: 99')"})},
+                    }],
+                }
+            return {"content": "42", "finish_reason": "stop"}
+
+        with tempfile.TemporaryDirectory() as td:
+            old = os.getcwd()
+            os.chdir(td)
+            try:
+                dsh_settings.started = time.time()
+                with mock.patch.object(dsh_loop, "discover_model", return_value="fake-model"), \
+                        mock.patch.object(dsh_loop, "log", lambda *a, **k: None), \
+                        mock.patch.object(dsh_loop, "call_model", side_effect=fake_call), \
+                        mock.patch.object(dsh_tools.ToolExecutor, "run_python", return_value="chain sum: 99"):
+                    answer, _outputs, _trace, gate = dsh_loop.run_agent("http://unused", "key", prompt)
+                self.assertEqual(answer, "42")
+                self.assertTrue(gate["ok"], gate)
+                conflicts = gate.get("candidate_conflicts") or []
+                self.assertTrue(
+                    any(set(c.get("sources") or []) == {"direct_candidate", "chain_candidate"}
+                        and "42" in c.get("candidates", []) and "99" in c.get("candidates", [])
+                        for c in conflicts),
+                    gate,
+                )
+                self.assertFalse(gate.get("finalizer_override"))
             finally:
                 os.chdir(old)
 
@@ -1868,14 +1920,14 @@ class Round8ContractFinalizerCrawlTests(unittest.TestCase):
             old = os.getcwd()
             os.chdir(td)
             try:
-                agent.STARTED = time.time()
+                dsh_settings.started = time.time()
                 debug_dir = Path(td) / "debug"
-                with mock.patch.object(agent, "discover_model", return_value="fake-model"), \
-                        mock.patch.object(agent, "log", lambda *a, **k: None), \
-                        mock.patch.object(agent, "call_model", side_effect=fake_call), \
-                        mock.patch.object(agent.ToolExecutor, "fetch_one", fake_fetch), \
+                with mock.patch.object(dsh_loop, "discover_model", return_value="fake-model"), \
+                        mock.patch.object(dsh_loop, "log", lambda *a, **k: None), \
+                        mock.patch.object(dsh_loop, "call_model", side_effect=fake_call), \
+                        mock.patch.object(dsh_fetching.FetchService, "fetch_one", fake_fetch), \
                         mock.patch.dict(os.environ, {"HB_AGENT_DEBUG_DIR": str(debug_dir)}):
-                    answer, _outputs, _trace, _gate = agent.run_agent("http://unused", "key", prompt)
+                    answer, _outputs, _trace, _gate = dsh_loop.run_agent("http://unused", "key", prompt)
                 self.assertEqual(answer, "巴黎；巴黎")
                 self.assertTrue(len(calls) >= 4)
                 retry_prompt = calls[3]["messages"][-1]["content"]
@@ -1889,7 +1941,7 @@ class Round8ContractFinalizerCrawlTests(unittest.TestCase):
     def test_crawl_reports_limit_pending_and_prioritizes_pagination(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            ex = agent.ToolExecutor(root)
+            ex = dsh_tools.ToolExecutor(root)
             pages = {
                 "https://example.com/list": (
                     "<html><head><title>List</title></head><body>"
@@ -1910,8 +1962,8 @@ class Round8ContractFinalizerCrawlTests(unittest.TestCase):
                     "content_type": "text/html", "raw": html_page.encode("utf-8"),
                 }
 
-            with mock.patch.object(agent, "is_private_host", return_value=False), \
-                    mock.patch.object(ex, "_read_response", side_effect=fake_read):
+            with mock.patch.object(dsh_fetching, "is_private_host", return_value=False), \
+                    mock.patch.object(ex.fetch, "_read_response", side_effect=fake_read):
                 out = ex.crawl({"url": "https://example.com/list", "max_pages": 2, "same_domain": True})
             self.assertIn("pages=2", out)
             self.assertIn("limit_reached=true", out)
@@ -1919,15 +1971,18 @@ class Round8ContractFinalizerCrawlTests(unittest.TestCase):
             self.assertEqual(calls[:2], ["https://example.com/list", "https://example.com/page/2"])
 
             calls.clear()
-            with mock.patch.object(agent, "is_private_host", return_value=False), \
-                    mock.patch.object(ex, "_read_response", side_effect=fake_read):
+            with mock.patch.object(dsh_fetching, "is_private_host", return_value=False), \
+                    mock.patch.object(ex.fetch, "_read_response", side_effect=fake_read):
                 full = ex.crawl({"url": "https://example.com/list", "max_pages": 10, "same_domain": True})
             self.assertIn("limit_reached=false", full)
             self.assertIn("pending=0", full)
 
     def test_coverage_self_check_prompt_and_crawl_fields(self):
-        self.assertIn("题面给出总条数但实际统计明显偏少时必须继续抓取", agent.SYSTEM_PROMPT)
-        crawl_desc = [t for t in agent.TOOLS if (t.get("function") or {}).get("name") == "crawl"][0]["function"]["description"]
+        self.assertIn(
+            "题面给出总条数但实际统计明显偏少时必须继续抓取",
+            dsh_skills.SKILL_REGISTRY["playbooks"]["list_aggregation"]["text"],
+        )
+        crawl_desc = [t for t in dsh_tools.TOOLS if (t.get("function") or {}).get("name") == "crawl"][0]["function"]["description"]
         self.assertIn("limit_reached", crawl_desc)
         self.assertIn("pending", crawl_desc)
         self.assertIn("Pagination", crawl_desc)
@@ -1941,7 +1996,7 @@ class Round9BudgetSandboxTests(unittest.TestCase):
             (root / "sub" / "nested.txt").write_text("x", encoding="utf-8")
             for i in range(205):
                 (root / f"f_{i:03d}.txt").write_text("x", encoding="utf-8")
-            ex = agent.ToolExecutor(root)
+            ex = dsh_tools.ToolExecutor(root)
             lines = ex.list_files({"path": ""}).splitlines()
             self.assertEqual(len(lines), 201)
             self.assertEqual(
@@ -1951,54 +2006,54 @@ class Round9BudgetSandboxTests(unittest.TestCase):
             )
             self.assertIn("f_199.txt (1 bytes)", "\n".join(lines))
             self.assertEqual(ex.list_files({"path": "sub"}).strip(), "nested.txt (1 bytes)")
-            source = agent.ToolExecutor.list_files.__code__.co_names
+            source = dsh_tools.ToolExecutor.list_files.__code__.co_names
             self.assertNotIn("rglob", source)
 
     def test_run_python_omitted_timeout_retries_once_at_120(self):
         with tempfile.TemporaryDirectory() as td, \
-                mock.patch.object(agent, "STRICT_SANDBOX", True):
-            ex = agent.ToolExecutor(Path(td))
+                mock.patch.object(dsh_settings, "strict_sandbox", True):
+            ex = dsh_tools.ToolExecutor(Path(td))
             calls = []
 
             def fake_run(cmd, **kwargs):
                 calls.append(kwargs.get("timeout"))
                 if len(calls) == 1:
-                    raise agent.subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
+                    raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
                 return 0, b"done", b""
 
-            with mock.patch.object(agent, "run_subprocess_bounded", side_effect=fake_run):
+            with mock.patch.object(dsh_sandbox, "run_subprocess_bounded", side_effect=fake_run):
                 out = ex.run_python({"code": "print('done')"})
             self.assertEqual(calls, [30, 120])
             self.assertIn("done", out)
 
     def test_run_command_omitted_timeout_retries_once_at_120(self):
         with tempfile.TemporaryDirectory() as td, \
-                mock.patch.object(agent, "STRICT_SANDBOX", False):
-            ex = agent.ToolExecutor(Path(td))
+                mock.patch.object(dsh_settings, "strict_sandbox", False):
+            ex = dsh_tools.ToolExecutor(Path(td))
             calls = []
 
             def fake_run(cmd, **kwargs):
                 calls.append(kwargs.get("timeout"))
                 if len(calls) == 1:
-                    raise agent.subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
+                    raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
                 return 0, b"ok", b""
 
-            with mock.patch.object(agent, "run_subprocess_bounded", side_effect=fake_run):
+            with mock.patch.object(dsh_sandbox, "run_subprocess_bounded", side_effect=fake_run):
                 out = ex.run_command({"command": "echo ok"})
             self.assertEqual(calls, [30, 120])
             self.assertIn("ok", out)
 
     def test_explicit_timeout_caps_at_120_and_message_is_consistent(self):
         with tempfile.TemporaryDirectory() as td, \
-                mock.patch.object(agent, "STRICT_SANDBOX", False):
-            ex = agent.ToolExecutor(Path(td))
+                mock.patch.object(dsh_settings, "strict_sandbox", False):
+            ex = dsh_tools.ToolExecutor(Path(td))
             calls = []
 
             def fake_timeout(cmd, **kwargs):
                 calls.append(kwargs.get("timeout"))
-                raise agent.subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
+                raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
 
-            with mock.patch.object(agent, "run_subprocess_bounded", side_effect=fake_timeout):
+            with mock.patch.object(dsh_sandbox, "run_subprocess_bounded", side_effect=fake_timeout):
                 out = ex.run_python({"code": "print(1)", "timeout": 999})
             self.assertEqual(calls, [120])
             self.assertIn("max allowed timeout is 120s", out)
@@ -2007,15 +2062,15 @@ class Round9BudgetSandboxTests(unittest.TestCase):
 
     def test_explicit_timeout_does_not_auto_retry(self):
         with tempfile.TemporaryDirectory() as td, \
-                mock.patch.object(agent, "STRICT_SANDBOX", False):
-            ex = agent.ToolExecutor(Path(td))
+                mock.patch.object(dsh_settings, "strict_sandbox", False):
+            ex = dsh_tools.ToolExecutor(Path(td))
             calls = []
 
             def fake_timeout(cmd, **kwargs):
                 calls.append(kwargs.get("timeout"))
-                raise agent.subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
+                raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
 
-            with mock.patch.object(agent, "run_subprocess_bounded", side_effect=fake_timeout):
+            with mock.patch.object(dsh_sandbox, "run_subprocess_bounded", side_effect=fake_timeout):
                 out = ex.run_command({"command": "echo x", "timeout": 7})
             self.assertEqual(calls, [7])
             self.assertIn("max allowed timeout is 120s", out)
@@ -2054,57 +2109,42 @@ class Round9ContractFinalGateTests(unittest.TestCase):
             self.assertEqual(contract.mode, "concise", qid)
             self.assertTrue(contract.explicit_concise, qid)
 
-    def test_final_gate_answer_extraction_and_log(self):
+    def test_clean_final_answer_does_not_extract_prompt_pattern(self):
         prompt = "请输出结果，按“600;90”的格式输出。"
         raw = "经过计算，最终结果如下：\n600;90"
-        with mock.patch.object(agent, "log") as log_mock:
-            out = agent._final_gate_rewrite_answer(raw, prompt)
-        self.assertEqual(out, "600;90")
-        joined = "\n".join(str(call.args[0]) for call in log_mock.call_args_list if call.args)
-        self.assertIn(f"final_gate rewrite: raw {len(raw)} → {len('600;90')} chars", joined)
+        contract = derive_output_contract(prompt)
+        self.assertTrue(contract.explicit_concise)
+        self.assertEqual(dsh_answer.clean_final_answer(raw, prompt, contract), raw)
 
-    def test_final_gate_extraction_code_block_and_backticks(self):
+    def test_clean_final_answer_strips_outer_fence_only(self):
         prompt = "找出 FLAG-XXXXXXXX 形式的令牌并输出。"
-        answer = "分析过程略。\n```\nFLAG-1a2b3c4d\n```"
-        self.assertEqual(agent.extract_output_pattern_answer(prompt, answer), "FLAG-1a2b3c4d")
-        prompt2 = "按“①;②;③”的格式输出。"
-        answer2 = "结果是：`12;34;56`"
-        self.assertEqual(agent.extract_output_pattern_answer(prompt2, answer2), "12;34;56")
+        self.assertEqual(
+            dsh_answer.clean_final_answer("```\nFLAG-1a2b3c4d\n```", prompt),
+            "FLAG-1a2b3c4d",
+        )
+        wrapped = "分析过程略。\n```\nFLAG-1a2b3c4d\n```"
+        self.assertEqual(dsh_answer.clean_final_answer(wrapped, prompt), wrapped)
 
-    def test_final_gate_no_pattern_keeps_answer(self):
-        raw = "无法确定"
-        with mock.patch.object(agent, "log") as log_mock:
-            out = agent._final_gate_rewrite_answer(raw, "请解释这个原理。")
-        self.assertEqual(out, raw)
-        self.assertFalse(log_mock.called)
+    def test_clean_final_answer_keeps_abstention(self):
+        self.assertEqual(
+            dsh_answer.clean_final_answer("无法确定", "请解释这个原理。"),
+            "无法确定",
+        )
 
-    def test_run_agent_final_gate_extracts_pattern_from_verbose_answer(self):
-        prompt = "请按“600;90”的格式输出结果。"
-        logs = []
-
-        def fake_call(base_url, key, model, messages, **kwargs):
-            return {"content": "经过计算，最终结果为：\n600;90", "finish_reason": "stop"}
-
-        with tempfile.TemporaryDirectory() as td:
-            old = os.getcwd()
-            os.chdir(td)
-            try:
-                agent.STARTED = time.time()
-                with mock.patch.object(agent, "discover_model", return_value="fake-model"), \
-                        mock.patch.object(agent, "log", side_effect=lambda msg, *a, **k: logs.append(str(msg))), \
-                        mock.patch.object(agent, "call_model", side_effect=fake_call), \
-                        mock.patch.dict(os.environ, {"HB_AGENT_DEBUG_DIR": str(Path(td) / "debug")}):
-                    answer, _outputs, _trace, _gate = agent.run_agent("http://unused", "key", prompt)
-                self.assertEqual(answer, "600;90")
-                self.assertTrue(any("final_gate rewrite: raw" in line for line in logs))
-            finally:
-                os.chdir(old)
+    def test_strict_output_format_contract_flags_verbose_answer(self):
+        prompt = "只输出结果，按“600;90”的格式输出。"
+        contract = derive_output_contract(prompt)
+        self.assertTrue(contract.explicit_concise)
+        self.assertNotEqual(
+            dsh_answer.strict_output_format_issue("经过计算，最终结果为：\n600;90", prompt),
+            "",
+        )
 
 
 class Round9StrictSandboxTests(unittest.TestCase):
     def test_workspace_py_import_violation_blocks_import_bypass(self):
         with tempfile.TemporaryDirectory() as td, \
-                mock.patch.object(agent, "STRICT_SANDBOX", True):
+                mock.patch.object(dsh_settings, "strict_sandbox", True):
             root = Path(td)
             (root / "search3.py").write_text(
                 "import socket\n"
@@ -2113,7 +2153,7 @@ class Round9StrictSandboxTests(unittest.TestCase):
                 "    return socket.gethostname()\n",
                 encoding="utf-8",
             )
-            ex = agent.ToolExecutor(root)
+            ex = dsh_tools.ToolExecutor(root)
             out = ex.run_python({"code": "import search3; print(search3.run())"})
             self.assertIn("strict sandbox blocks workspace Python files", out)
             self.assertIn("search3.py", out)
@@ -2121,9 +2161,9 @@ class Round9StrictSandboxTests(unittest.TestCase):
 
     def test_strict_runtime_audit_hook_blocks_obfuscated_socket(self):
         with tempfile.TemporaryDirectory() as td, \
-                mock.patch.object(agent, "STRICT_SANDBOX", True):
+                mock.patch.object(dsh_settings, "strict_sandbox", True):
             root = Path(td)
-            ex = agent.ToolExecutor(root)
+            ex = dsh_tools.ToolExecutor(root)
             out = ex.run_python({
                 "code": "s = __import__('soc' + 'ket'); print(s.gethostname())"
             })
@@ -2132,20 +2172,23 @@ class Round9StrictSandboxTests(unittest.TestCase):
 
     def test_multiprocessing_and_processpool_are_blocked(self):
         with tempfile.TemporaryDirectory() as td, \
-                mock.patch.object(agent, "STRICT_SANDBOX", True):
-            ex = agent.ToolExecutor(Path(td))
+                mock.patch.object(dsh_settings, "strict_sandbox", True):
+            ex = dsh_tools.ToolExecutor(Path(td))
             out1 = ex.run_python({"code": "import multiprocessing\nprint(multiprocessing.cpu_count())"})
             self.assertIn("forbidden import multiprocessing", out1)
             out2 = ex.run_python({"code": "from concurrent.futures import ProcessPoolExecutor\nprint(ProcessPoolExecutor)"})
             self.assertIn("forbidden import", out2)
             out3 = ex.run_python({"code": "import concurrent.futures as cf\nprint(cf.ProcessPoolExecutor)"})
             self.assertIn("strict sandbox blocks", out3)
-        self.assertIn("both `subprocess` and `multiprocessing` are blocked", agent.SYSTEM_PROMPT)
+        self.assertIn(
+            "both `subprocess` and `multiprocessing` are blocked",
+            dsh_skills.SKILL_REGISTRY["playbooks"]["programming_solver"]["text"],
+        )
 
 
 class Round9RoundBudgetTests(unittest.TestCase):
     def test_medium_prompt_gets_14_rounds(self):
-        layer = agent.DecisionRecorder("计算这份表格并验证步骤。", Path(tempfile.mkdtemp()) / "jev.jsonl")
+        layer = dsh_decision.DecisionRecorder("计算这份表格并验证步骤。", Path(tempfile.mkdtemp()) / "jev.jsonl")
         # Make the prompt clearly medium: keyword + >120 CJK chars, short of hard.
         layer.prompt = "计算这份表格并验证步骤。" + "数据" * 140
         score = layer.score_task()
@@ -2179,14 +2222,14 @@ class Round9RoundBudgetTests(unittest.TestCase):
             old = os.getcwd()
             os.chdir(td)
             try:
-                agent.STARTED = time.time()
-                with mock.patch.object(agent, "MAX_ROUNDS", 2), \
-                        mock.patch.object(agent, "MAX_WEB_ROUNDS", 2), \
-                        mock.patch.object(agent, "discover_model", return_value="fake-model"), \
-                        mock.patch.object(agent, "log", side_effect=lambda msg, *a, **k: logs.append(str(msg))), \
-                        mock.patch.object(agent, "call_model", side_effect=fake_call), \
+                dsh_settings.started = time.time()
+                with mock.patch.object(dsh_settings, "max_rounds", 2), \
+                        mock.patch.object(dsh_settings, "max_web_rounds", 2), \
+                        mock.patch.object(dsh_loop, "discover_model", return_value="fake-model"), \
+                        mock.patch.object(dsh_loop, "log", side_effect=lambda msg, *a, **k: logs.append(str(msg))), \
+                        mock.patch.object(dsh_loop, "call_model", side_effect=fake_call), \
                         mock.patch.dict(os.environ, {"HB_AGENT_DEBUG_DIR": str(Path(td) / "debug")}):
-                    agent.run_agent("http://unused", "key", prompt)
+                    dsh_loop.run_agent("http://unused", "key", prompt)
                 self.assertEqual(len(research_calls), 3)
                 self.assertTrue(
                     any("allowing 1 wrap-up step before finalizer" in line for line in logs)
@@ -2199,26 +2242,26 @@ class Round9RoundBudgetTests(unittest.TestCase):
                 os.chdir(old)
 
     def test_extension_needs_last_two_fresh_and_adds_six(self):
-        caps, web_caps, notes = agent._extend_round_caps_after_evidence(
+        caps, web_caps, notes = dsh_decision._extend_round_caps_after_evidence(
             15, 16, 16, 0, [True, True], True, False,
         )
         self.assertEqual(caps, 22)
         self.assertEqual(web_caps, 16)
         self.assertTrue(any("+6" in note for note in notes))
         # Only the latest step fresh -> no extension.
-        caps2, _, notes2 = agent._extend_round_caps_after_evidence(
+        caps2, _, notes2 = dsh_decision._extend_round_caps_after_evidence(
             15, 16, 16, 0, [False, True], True, False,
         )
         self.assertEqual(caps2, 16)
         self.assertEqual(notes2, [])
         # Wrap-up step cannot trigger an extension.
-        caps3, _, notes3 = agent._extend_round_caps_after_evidence(
+        caps3, _, notes3 = dsh_decision._extend_round_caps_after_evidence(
             15, 16, 16, 0, [True, True], True, True,
         )
         self.assertEqual(caps3, 16)
         self.assertEqual(notes3, [])
         # Web-only cap also gets +6 when reached.
-        _, web_caps2, web_notes = agent._extend_round_caps_after_evidence(
+        _, web_caps2, web_notes = dsh_decision._extend_round_caps_after_evidence(
             15, 22, 16, 16, [True, True], True, False,
         )
         self.assertEqual(web_caps2, 22)

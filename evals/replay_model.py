@@ -27,6 +27,10 @@ class ReplayState:
         self.lock = threading.Lock()
         self.models_requests = 0
         self.chat_requests = 0
+        self.contract_calls = 0
+        self.prompt_tokens = 0
+        self.completion_tokens = 0
+        self.total_tokens = 0
 
     def next_response(self) -> Dict[str, Any]:
         with self.lock:
@@ -34,14 +38,47 @@ class ReplayState:
             if self.index < len(self.responses):
                 item = self.responses[self.index]
                 self.index += 1
+                self._add_usage(item)
                 return item
             if self.responses:
-                return self.responses[-1]
+                item = self.responses[-1]
+                self._add_usage(item)
+                return item
             return {"content": ""}
+
+    def _add_usage(self, item: Any) -> None:
+        if not isinstance(item, dict):
+            return
+        usage = item.get("usage")
+        if not isinstance(usage, dict):
+            return
+        def _num(key: str) -> int:
+            try:
+                return int(usage.get(key) or 0)
+            except Exception:
+                return 0
+        p = _num("prompt_tokens")
+        c = _num("completion_tokens")
+        self.prompt_tokens += p
+        self.completion_tokens += c
+        self.total_tokens += _num("total_tokens") or (p + c)
 
     def note_models_request(self) -> None:
         with self.lock:
             self.models_requests += 1
+
+    def note_contract_request(self, payload: Dict[str, Any]) -> None:
+        """Count requests sent with the CONTRACT_PROMPT system message."""
+        messages = payload.get("messages") if isinstance(payload, dict) else None
+        if not isinstance(messages, list) or not messages:
+            return
+        first = messages[0] if isinstance(messages[0], dict) else {}
+        content = str(first.get("content") or "") if first.get("role") == "system" else ""
+        if "Classify the output format required" in content or (
+            '"mode": "concise|structured|code|json"' in content and "numeric_only" in content
+        ):
+            with self.lock:
+                self.contract_calls += 1
 
 
 def _build_completion(request_payload: Dict[str, Any], scripted: Dict[str, Any]) -> Dict[str, Any]:
@@ -134,6 +171,7 @@ class _ReplayHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             self._send_json(400, {"error": {"message": f"bad request: {type(exc).__name__}: {exc}"}})
             return
+        self.server.replay_state.note_contract_request(payload)
         scripted = self.server.replay_state.next_response()
         self._send_json(200, _build_completion(payload, scripted))
 
@@ -177,6 +215,22 @@ class ReplayModelServer:
     @property
     def models_requests(self) -> int:
         return int(self.state.models_requests)
+
+    @property
+    def contract_calls(self) -> int:
+        return int(self.state.contract_calls)
+
+    @property
+    def total_tokens(self) -> int:
+        return int(self.state.total_tokens)
+
+    @property
+    def prompt_tokens(self) -> int:
+        return int(self.state.prompt_tokens)
+
+    @property
+    def completion_tokens(self) -> int:
+        return int(self.state.completion_tokens)
 
     def stop(self) -> None:
         httpd = self._httpd

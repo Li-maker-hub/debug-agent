@@ -1,0 +1,53 @@
+{
+  "id": "trace_10_h10_code",
+  "prompt": "编写并运行 Python 程序，计算 1 到 200（含 200）中所有能被 7 整除的整数之和。只输出最终数字，不要解释。",
+  "files": {},
+  "responses": [
+    {
+      "content": "",
+      "tool_calls": [
+        {
+          "id": "call_trace_1",
+          "type": "function",
+          "function": {
+            "name": "run_python",
+            "arguments": "{\"code\": \"print(sum(i for i in range(1,201) if i%7==0))\"}"
+          }
+        }
+      ],
+      "usage": {
+        "prompt_tokens": 14,
+        "completion_tokens": 15,
+        "total_tokens": 29
+      }
+    },
+    {
+      "content": "2842",
+      "usage": {
+        "prompt_tokens": 8,
+        "completion_tokens": 8,
+        "total_tokens": 16
+      }
+    },
+    {
+      "content": "{\"answer\": \"2842\", \"evidence_ids\": [], \"unsupported_fields\": []}",
+      "usage": {
+        "prompt_tokens": 15,
+        "completion_tokens": 16,
+        "total_tokens": 31
+      }
+    }
+  ],
+  "expect": {
+    "answer": "2842",
+    "grader": "exact"
+  },
+  "meta": {
+    "source": "desensitized-real-trace",
+    "origin": "heldout_runs/starter_v1/round_10_h10_code",
+    "frozen_model_outputs": true,
+    "sanitized": true,
+    "token_usage": "estimated_from_char_length",
+    "contract_turn": "skipped_by_default_fallback"
+  }
+}

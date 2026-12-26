@@ -13,12 +13,22 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from .agent_contract import derive_output_contract, task_requires_tool
+from .agent_contract import (
+    answer_evidence_overlap,
+    contract_needs_model,
+    derive_output_contract,
+    evidence_supports_uncertainty,
+    parse_finalizer_output,
+    parse_model_contract_response,
+    task_requires_tool,
+    validate_answer,
+    validate_finalizer_payload,
+    validate_json_schema,
+)
 from .memory import WorkingMemory
 
 from .answer import (
     _answers_conflict,
-    _final_gate_rewrite_answer,
     _finalizer_empty_note,
     clean_final_answer,
     coverage_gate_issue,
@@ -31,22 +41,7 @@ from .answer import (
     strict_output_format_issue,
     submission_fallback_answer,
 )
-from .config import (
-    ABSOLUTE_MAX_ROUNDS,
-    DECISION_LOG_NAME,
-    FINALIZER_LENGTH_RETRY_MAX_TOKENS,
-    FINALIZER_MAX_TOKENS,
-    HARD_DEADLINE_SECONDS,
-    MAX_ROUNDS,
-    MAX_TOOL_RESULT_CHARS,
-    MAX_WEB_ROUNDS,
-    SOFT_DEADLINE_SECONDS,
-    STARTED,
-    TOOL_ARCHIVE_PREVIEW_CHARS,
-    TRACE_NAME,
-    _probe_local_tool_status,
-    log,
-)
+from .config import settings, _probe_local_tool_status, log
 from .decision import (
     DecisionRecorder,
     _extend_round_caps_after_evidence,
@@ -58,7 +53,7 @@ from .model import (
     record_llm_call,
     sanitize_error,
 )
-from .prompts import FINALIZE_PROMPT, FINALIZER_SYSTEM_PROMPT, SYSTEM_PROMPT
+from .prompts import CONTRACT_PROMPT, FINALIZE_PROMPT, FINALIZER_SYSTEM_PROMPT, SYSTEM_PROMPT
 from .sandbox import run_with_hard_timeout
 from .skills import SKILL_REGISTRY, _has_visual_attachment, skills_prompt_block
 from .tools import TOOLS, ToolExecutor, ToolResult
@@ -214,7 +209,7 @@ def execute_tool_calls(
     for _, res_obj, _ in out:
         try:
             # Only observe the portion actually shown to the model.
-            executor.observe_tool_result(res_obj.content[:MAX_TOOL_RESULT_CHARS * 2])
+            executor.observe_tool_result(res_obj.content[:settings.max_tool_result_chars * 2])
         except Exception as exc:
             log(f"execute_tool_calls: 忽略 {type(exc).__name__}: {exc}")
     return out
@@ -255,7 +250,7 @@ def _archive_tool_content(text: str) -> str:
             meta.append(s)
         if len(meta) >= 3:
             break
-    head = re.sub(r"\s+", " ", t[:TOOL_ARCHIVE_PREVIEW_CHARS]).strip()
+    head = re.sub(r"\s+", " ", t[:settings.tool_archive_preview_chars]).strip()
     detail = " | ".join(meta + ([head] if head else []))
     return ("[earlier tool output archived in WORKING MEMORY] " + detail)[:300].rstrip() + " ..."
 
@@ -324,12 +319,12 @@ def _new_gate_report() -> Dict[str, Any]:
         "ok": False,
         "reasons": [],
         "warnings": [],
-        "probability": 0.0,
         "evidence_overlap": 0.0,
         "honest_uncertain": False,
         "uncertainty_state": "pending",
         "relevant_evidence_count": 0,
         "submission_blocked": False,
+        "candidate_conflicts": [],
     }
 
 
@@ -345,12 +340,11 @@ class RunState:
     trace: TraceWriter
     executor: ToolExecutor
     model: str = ""
-    decision_path: Path = field(default_factory=lambda: Path("."))
-    decision: Any = None
     task_score: Dict[str, Any] = field(default_factory=dict)
     budgets: Dict[str, Any] = field(default_factory=dict)
-    effective_max_rounds: int = MAX_ROUNDS
-    effective_max_web_rounds: int = MAX_WEB_ROUNDS
+    consecutive_failed_tool_batches: int = 0
+    effective_max_rounds: int = settings.max_rounds
+    effective_max_web_rounds: int = settings.max_web_rounds
     contract: Any = None
     memory: Any = None
     needs_tool_round: bool = False
@@ -380,6 +374,13 @@ class RunState:
     direct_reasons: List[str] = field(default_factory=list)
     chain_candidate: str = ""
     finalization_reasons: List[str] = field(default_factory=list)
+    finalizer_payload: Dict[str, Any] = field(default_factory=dict)
+    contract_source: str = "fallback"
+    contract_resolved: bool = False
+    pending_first_msg: Optional[Dict[str, Any]] = None
+    pending_first_meta: Dict[str, Any] = field(default_factory=dict)
+    pending_first_error: Optional[Exception] = None
+    pending_first_consumed: bool = False
 
 
 class AgentLoop:
@@ -387,7 +388,7 @@ class AgentLoop:
 
     def __init__(self, base_url: str, key: str, prompt: str) -> None:
         root = Path.cwd().resolve()
-        trace_path = (root / TRACE_NAME).resolve()
+        trace_path = (root / settings.trace_name).resolve()
         trace = TraceWriter(trace_path)
         executor = ToolExecutor(root)
         self.base_url = base_url
@@ -410,13 +411,13 @@ class AgentLoop:
         st.model = discover_model(self.base_url, self.key)
         log(f"model={st.model} cwd={st.root} prompt_len={len(st.prompt)}")
 
-        st.decision_path = (st.root / DECISION_LOG_NAME).resolve()
-        st.decision = DecisionRecorder(st.prompt, st.decision_path)
-        st.task_score = st.decision.score_task()
+        st.task_score = DecisionRecorder(st.prompt).score_task()
         st.budgets = st.task_score.get("budgets") or {}
-        st.effective_max_rounds = max(1, int(st.budgets.get("max_rounds") or MAX_ROUNDS))
-        st.effective_max_web_rounds = max(1, int(st.budgets.get("max_web_rounds") or MAX_WEB_ROUNDS))
+        st.effective_max_rounds = max(1, int(st.budgets.get("max_rounds") or settings.max_rounds))
+        st.effective_max_web_rounds = max(1, int(st.budgets.get("max_web_rounds") or settings.max_web_rounds))
         st.contract = derive_output_contract(st.prompt)
+        st.contract_source = "fallback"
+        st.contract_resolved = False
         st.memory = WorkingMemory(st.prompt, st.contract)
         # 原 crypto_cipher/skill.json 的必须工具轮标记因自动路由移除而恒 False；密码类关键词已由 task_requires_tool 覆盖
         st.needs_tool_round = bool(task_requires_tool(st.prompt) or _has_visual_attachment(st.prompt))
@@ -432,9 +433,7 @@ class AgentLoop:
         log(f"output_contract={json.dumps(st.contract.to_dict(), ensure_ascii=False)}")
         log(f"skills_loaded={list(SKILL_REGISTRY['playbooks'].keys())} providers={list(SKILL_REGISTRY['providers'].keys())}")
         log(
-            "jev_route=" + json.dumps({
-                "selected": [],
-                "routing_method": "on_demand_index",
+            "budget_plan=" + json.dumps({
                 "complexity": st.task_score.get("label"),
                 "budgets": st.budgets,
                 "needs_tool_round": st.needs_tool_round,
@@ -446,6 +445,78 @@ class AgentLoop:
         ]
         st.trace.add("user", content=st.prompt[:8000])
         log(f"prompt_loaded chars={len(st.prompt)}")
+
+    def _resolve_output_contract(self) -> None:
+        """Use the deterministic fallback unless the contract is ambiguous.
+
+        A successful CONTRACT_PROMPT turn adds a full model round-trip, so
+        unambiguous tasks skip it and keep ``derive_output_contract``.  Only
+        low-confidence fallback contracts (format/JSON/multi-field ambiguity
+        signals or conflicting fields) ask the model, with a strict <=10s cap.
+        An invalid model reply is reused as the first research reply.
+        """
+        st = self.state
+        if st.contract_resolved:
+            return
+        st.contract_resolved = True
+        needs_model, signals = contract_needs_model(st.prompt, st.contract)
+        if not needs_model:
+            st.contract_source = "fallback"
+            log("output_contract_source=fallback reason=high_confidence")
+            return
+        now = time.time()
+        remaining = max(1.0, min(
+            10.0,
+            (st.soft_deadline + 12.0) - now,
+            st.hard_deadline - now - 2.0,
+        ))
+        max_tokens = 256
+        request_messages = [
+            {"role": "system", "content": CONTRACT_PROMPT},
+            {"role": "user", "content": st.prompt[:8000]},
+        ]
+        t0 = time.time()
+        try:
+            msg = call_model(
+                self.base_url, self.key, st.model, list(request_messages),
+                tools=st.tools_for_task, tool_choice="none",
+                max_tokens=max_tokens, timeout=remaining, temperature=0.0,
+                retries=0,
+                deadline=min(st.hard_deadline - 2.0, t0 + 10.0),
+            )
+        except Exception as exc:
+            st.contract_source = "fallback"
+            log(
+                "contract model call failed; using fallback contract: "
+                + sanitize_error(f"{type(exc).__name__}: {exc}", st.key)
+            )
+            return
+        elapsed_ms = int((time.time() - t0) * 1000)
+        contract, errors = parse_model_contract_response(str(msg.get("content") or ""), st.prompt)
+        if contract is not None:
+            st.contract = contract
+            st.contract_source = "model"
+            st.memory.contract = contract
+            st.messages[0]["content"] = (
+                st.base_system_prompt + "\n\n" + st.memory.digest(max_tokens=1300)
+            )
+            record_llm_call(st.llm_calls, "contract", request_messages, msg, elapsed_ms, max_tokens)
+            log(
+                f"output_contract_source=model signals={signals} "
+                f"contract={json.dumps(contract.to_dict(), ensure_ascii=False)}"
+            )
+            return
+        st.contract_source = "fallback"
+        st.pending_first_msg = msg
+        st.pending_first_meta = {
+            "request_messages": request_messages,
+            "elapsed_ms": elapsed_ms,
+            "max_tokens": max_tokens,
+        }
+        log(
+            f"contract model response rejected ({','.join(errors)}); "
+            f"signals={signals}; using fallback contract and reusing response as first research reply"
+        )
 
     def _call_llm(self, phase: str, request_messages: Sequence[Dict[str, Any]],
                   **kwargs: Any) -> Dict[str, Any]:
@@ -469,10 +540,11 @@ class AgentLoop:
     # ------------------------------------------------------------------
     def run(self) -> Tuple[str, List[Dict[str, str]], Path, Dict[str, Any]]:
         st = self.state
-        st.soft_deadline = STARTED + SOFT_DEADLINE_SECONDS
-        st.hard_deadline = STARTED + HARD_DEADLINE_SECONDS
+        st.soft_deadline = settings.started + settings.soft_deadline_seconds
+        st.hard_deadline = settings.started + settings.hard_deadline_seconds
         try:
-            for step in range(ABSOLUTE_MAX_ROUNDS + 1):
+            self._resolve_output_contract()
+            for step in range(settings.absolute_max_rounds + 1):
                 if not self._run_step(step):
                     break
             self._finalize()
@@ -565,13 +637,13 @@ class AgentLoop:
         if (
             coverage_problem
             and st.coverage_redirects < 2
-            and step < ABSOLUTE_MAX_ROUNDS - 1
+            and step < settings.absolute_max_rounds - 1
             and time.time() < st.soft_deadline - 20.0
             and st.hard_deadline - time.time() > 50.0
         ):
             st.coverage_redirects += 1
             if st.effective_max_rounds <= step + 1:
-                st.effective_max_rounds = min(ABSOLUTE_MAX_ROUNDS, step + 3)
+                st.effective_max_rounds = min(settings.absolute_max_rounds, step + 3)
             st.messages.append({
                 "role": "user",
                 "content": (
@@ -585,13 +657,6 @@ class AgentLoop:
                     "state 无法确定（数据不完整）."
                 ),
             })
-            st.decision._record(
-                "choice",
-                question="Is coverage sufficient to finalize?",
-                action="continue_fetching",
-                confidence=0.9,
-                reason=coverage_problem,
-            )
             log(f"blocked direct answer: incomplete coverage ({coverage_problem})")
             return "continue"
         return "break"
@@ -601,7 +666,7 @@ class AgentLoop:
         if not self._check_round_cap(step):
             return False
         now = time.time()
-        elapsed = now - STARTED
+        elapsed = now - settings.started
         if now > st.soft_deadline or st.hard_deadline - now < 42:
             log(f"soft deadline reached before step {step} (elapsed={elapsed:.1f}s)")
             return False
@@ -609,18 +674,44 @@ class AgentLoop:
         # Always let the model choose the right tool for the current task
         # state; the decision layer supplies playbooks and hints rather than
         # hard-disabling tools for a presumed task type.
-        try:
-            msg = self._call_llm(
-                "research", st.messages,
-                tools=st.tools_for_task, tool_choice="auto",
-                max_tokens=8192, timeout=remaining, temperature=0.1,
-                retries=1 if elapsed < 80 else 0,
-                deadline=st.hard_deadline - 2.0,
-            )
-        except Exception as exc:
-            msg = self._research_fallback(step, exc)
-            if msg is None:
-                return False
+        if (
+            step == 0
+            and not st.pending_first_consumed
+            and (st.pending_first_msg is not None or st.pending_first_error is not None)
+        ):
+            st.pending_first_consumed = True
+            if st.pending_first_error is not None:
+                exc = st.pending_first_error
+                st.model_failures += 1
+                st.last_model_error = sanitize_error(
+                    f"{type(exc).__name__}: {exc}", st.key
+                )
+                msg = self._research_fallback(step, exc)
+                if msg is None:
+                    return False
+            else:
+                msg = st.pending_first_msg or {}
+                meta = st.pending_first_meta
+                record_llm_call(
+                    st.llm_calls, "research",
+                    meta.get("request_messages") or st.messages,
+                    msg,
+                    int(meta.get("elapsed_ms") or 0),
+                    int(meta.get("max_tokens") or 0),
+                )
+        else:
+            try:
+                msg = self._call_llm(
+                    "research", st.messages,
+                    tools=st.tools_for_task, tool_choice="auto",
+                    max_tokens=8192, timeout=remaining, temperature=0.1,
+                    retries=1 if elapsed < 80 else 0,
+                    deadline=st.hard_deadline - 2.0,
+                )
+            except Exception as exc:
+                msg = self._research_fallback(step, exc)
+                if msg is None:
+                    return False
 
         content = str(msg.get("content") or "")
         # Reasoning models can occasionally leak a malformed tool call as raw
@@ -672,7 +763,7 @@ class AgentLoop:
 
     def _apply_tool_results(
         self, done: List[Tuple[Dict[str, Any], ToolResult, int]],
-    ) -> Tuple[List[Tuple[Dict[str, Any], str, Dict[str, Any], ToolResult, str, int]], Dict[str, Any], bool]:
+    ) -> Tuple[List[Tuple[Dict[str, Any], str, Dict[str, Any], ToolResult, str, int]], str, bool]:
         st = self.state
         batch_success = False
         added_evidence = 0
@@ -681,7 +772,7 @@ class AgentLoop:
             fn = tc.get("function") or {}
             name = result_obj.name or str(fn.get("name") or "")
             args = parse_tool_arguments(fn.get("arguments"))
-            result_trimmed = result_obj.content[:MAX_TOOL_RESULT_CHARS * 2]
+            result_trimmed = result_obj.content[:settings.max_tool_result_chars * 2]
             if result_obj.ok:
                 batch_success = True
             added_evidence += int(st.memory.add_tool_result(name, args, result_obj) or 0)
@@ -700,19 +791,65 @@ class AgentLoop:
             st.no_progress_streak = 0
         else:
             st.no_progress_streak += 1
-        decision_result = st.decision.after_tools([
-            (name, result_obj, elapsed_ms)
-            for _, name, _, result_obj, _, elapsed_ms in tool_entries
-        ])
-        if decision_result.get("hint"):
-            st.memory.add_note(str(decision_result["hint"])[:160])
-        return tool_entries, decision_result, fresh_progress
+        if tool_entries and all(not result_obj.ok for _, _, _, result_obj, _, _ in tool_entries):
+            st.consecutive_failed_tool_batches += 1
+        else:
+            st.consecutive_failed_tool_batches = 0
+        hint = self._tool_failure_hint(tool_entries)
+        if hint:
+            st.memory.add_note(hint[:160])
+        return tool_entries, hint, fresh_progress
 
-    def _augment_decision_hints(
+    def _tool_failure_hint(
         self,
         tool_entries: List[Tuple[Dict[str, Any], str, Dict[str, Any], ToolResult, str, int]],
-        decision_result: Dict[str, Any],
-    ) -> None:
+    ) -> str:
+        """Deterministic failure hint derived from structured ToolResult statuses."""
+        st = self.state
+        failed = [
+            (name, str(result_obj.status or "tool_error"))
+            for _, name, _, result_obj, _, _ in tool_entries
+            if not result_obj.ok
+        ]
+        if not failed:
+            return ""
+        failed_names = list(dict.fromkeys(name for name, _ in failed))
+        error_types = list(dict.fromkeys(status for _, status in failed))
+        counts: Dict[str, int] = {}
+        for item in st.memory.tool_failures[-8:]:
+            tool = str(item.get("tool") or "")
+            counts[tool] = counts.get(tool, 0) + 1
+        should_switch = st.consecutive_failed_tool_batches >= 2 or any(
+            counts.get(name, 0) >= 2 for name in failed_names
+        )
+        error_hint = ""
+        if any(s in ("blocked", "rate_limited_or_captcha") for s in error_types):
+            error_hint = "A source is blocked/rate-limited; switch domain/provider instead of retrying it."
+        elif "timeout" in error_types:
+            error_hint = "A request timed out; do not retry the same host or another archive mirror; use a snippet or alternate source."
+        elif "no_results" in error_types:
+            error_hint = "No results came back; rewrite the query with an exact phrase, synonym, year or site:domain."
+        elif any(s in ("parse_or_execution_error", "tool_error") for s in error_types):
+            error_hint = "A tool failed to parse/execute; inspect the workspace/input or switch to a different tool."
+        elif "network" in error_types:
+            error_hint = "Network access failed; try another provider/source or a local tool if available."
+        names_text = ", ".join(failed_names)
+        if should_switch:
+            return (
+                f"[Tool feedback] The latest tool attempt(s) {names_text} failed repeatedly "
+                f"or returned no usable content. {error_hint} "
+                "Switch source/method/tool or simplify the query; avoid repeating the same failed call."
+            ).strip()
+        return (
+            f"[Tool feedback] Some tool calls failed ({names_text}). {error_hint} "
+            "Verify remaining evidence or choose a different source/tool."
+        ).strip()
+
+    def _augment_tool_hints(
+        self,
+        tool_entries: List[Tuple[Dict[str, Any], str, Dict[str, Any], ToolResult, str, int]],
+        hint: str,
+    ) -> str:
         st = self.state
         web_tool_names = {"web_search", "web_fetch", "web_links"}
         if tool_entries and all(name in web_tool_names for _, name, _, _, _, _ in tool_entries):
@@ -721,28 +858,20 @@ class AgentLoop:
             st.web_only_streak = 0
         if st.web_only_streak >= max(4, st.effective_max_web_rounds - 2):
             streak_hint = (
-                f"[Decision layer] This is web-only research round {st.web_only_streak}. "
+                f"[Research pacing] This is web-only research round {st.web_only_streak}. "
                 "Do not repeat broad searches on the same question. Check every requested field: "
                 "if all are supported, answer now. If a concrete candidate URL that likely contains "
                 "the missing fact is already known, fetch that URL directly instead of running more "
                 "broad searches; otherwise do at most one targeted search/fetch, then finalize from "
                 "the best evidence."
             )
-            decision_result["hint"] = (
-                str(decision_result.get("hint") or "") + "\n" + streak_hint
-            ).strip()
-            st.decision._record(
-                "choice",
-                question="Should web research continue?",
-                action="stop_searching",
-                confidence=0.7,
-                streak=st.web_only_streak,
-            )
+            hint = (str(hint or "") + "\n" + streak_hint).strip()
+        return hint
 
     def _append_tool_messages(
         self, step: int,
         tool_entries: List[Tuple[Dict[str, Any], str, Dict[str, Any], ToolResult, str, int]],
-        decision_result: Dict[str, Any],
+        hint: str,
     ) -> None:
         st = self.state
         for idx, (tc, name, args, result_obj, result_trimmed, elapsed_ms) in enumerate(tool_entries):
@@ -754,8 +883,8 @@ class AgentLoop:
                     f"[Time note: about {remaining_s}s remain. Stop searching once key facts are verified; "
                     f"finish with the final answer in the next 1-2 rounds.]\n" + content_for_model
                 )
-            if idx == len(tool_entries) - 1 and decision_result.get("hint"):
-                content_for_model = str(decision_result["hint"]) + "\n" + content_for_model
+            if idx == len(tool_entries) - 1 and hint:
+                content_for_model = str(hint) + "\n" + content_for_model
             st.messages.append({
                 "role": "tool",
                 "tool_call_id": call_id,
@@ -780,8 +909,8 @@ class AgentLoop:
         if coverage_now and time.time() < st.soft_deadline - 25.0 and st.hard_deadline - time.time() > 45.0:
             cov_meta = parse_web_fetch_coverage(st.research_tool_outputs, prompt=st.prompt)
             if int(cov_meta.get("counted_statuses") or 0) > 0 or step >= 2:
-                if step + 1 >= st.effective_max_rounds and st.effective_max_rounds < ABSOLUTE_MAX_ROUNDS:
-                    st.effective_max_rounds = min(ABSOLUTE_MAX_ROUNDS, step + 3)
+                if step + 1 >= st.effective_max_rounds and st.effective_max_rounds < settings.absolute_max_rounds:
+                    st.effective_max_rounds = min(settings.absolute_max_rounds, step + 3)
                     log(f"extended research rounds to {st.effective_max_rounds} for coverage gap")
                 nudge = (
                     f"[Coverage status: {coverage_now}] Required pages are still missing. "
@@ -803,8 +932,8 @@ class AgentLoop:
         cov_done = parse_web_fetch_coverage(st.research_tool_outputs, prompt=st.prompt)
         if int(cov_done.get("ok") or 0) < prompt_total_now:
             return
-        if step + 1 >= st.effective_max_rounds and st.effective_max_rounds < ABSOLUTE_MAX_ROUNDS:
-            st.effective_max_rounds = min(ABSOLUTE_MAX_ROUNDS, step + 3)
+        if step + 1 >= st.effective_max_rounds and st.effective_max_rounds < settings.absolute_max_rounds:
+            st.effective_max_rounds = min(settings.absolute_max_rounds, step + 3)
             log(f"extended research rounds to {st.effective_max_rounds} after coverage complete")
         st.messages.append({
             "role": "user",
@@ -847,9 +976,9 @@ class AgentLoop:
     def _run_tool_round(self, step: int, tcalls: List[Dict[str, Any]]) -> bool:
         st = self.state
         done = execute_tool_calls(st.executor, tcalls, deadline=st.hard_deadline - 4.0)
-        tool_entries, decision_result, fresh_progress = self._apply_tool_results(done)
-        self._augment_decision_hints(tool_entries, decision_result)
-        self._append_tool_messages(step, tool_entries, decision_result)
+        tool_entries, hint, fresh_progress = self._apply_tool_results(done)
+        hint = self._augment_tool_hints(tool_entries, hint)
+        self._append_tool_messages(step, tool_entries, hint)
         self._inject_coverage_feedback(step)
         collapse_old_tool_messages(st.messages, keep_last=max(1, len(tool_entries)))
         trim_messages(st.messages, max_total_chars=40000)
@@ -884,19 +1013,69 @@ class AgentLoop:
             break
         return direct_candidate
 
-    def _submit_gate(self, candidate: str, fallback_abstain: bool = False) -> Dict[str, Any]:
+    def _submit_gate(
+        self,
+        candidate: str,
+        fallback_abstain: bool = False,
+        payload: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         st = self.state
-        gate_res = st.decision.gate_answer(
-            candidate, st.contract,
-            evidence_count=st.memory.evidence_count(),
-            tool_round_done=st.tool_round_done,
-            needs_tool=st.needs_tool_round,
-            allow_uncertain=True,
-            evidence_text=st.memory.evidence_text(),
-            fallback_abstain=fallback_abstain,
-            failure_statuses=st.memory.failure_statuses(),
-            relevant_evidence_count=st.memory.relevant_evidence_count(candidate),
-        )
+        payload = payload or {}
+        if payload.get("structured"):
+            # Structured finalizer path: validate only deterministic facts --
+            # JSON schema/types, non-empty answer, evidence IDs that exist in
+            # the working-memory evidence report -- plus explicit output-format
+            # requirements.  Lexical overlap / uncertainty wording / conflict
+            # signals are recorded as diagnostics and never reject an answer.
+            evidence_report = st.memory.evidence_report()
+            valid_ids = [str(item.get("id") or "") for item in evidence_report]
+            reasons = list(validate_finalizer_payload(payload, valid_ids))
+            if not str(candidate or "").strip():
+                reasons.append("empty")
+            if st.needs_tool_round and not st.tool_round_done and not fallback_abstain:
+                reasons.append("no_verified_tool_round")
+            contract = st.contract
+            if contract.numeric_only and candidate:
+                compact = str(candidate).replace(",", "").strip()
+                if not re.fullmatch(r"[+-]?\d+(?:\.\d+)?%?", compact):
+                    reasons.append("numeric_only_violated")
+            if contract.json_only and candidate:
+                reasons.extend(validate_json_schema(candidate, st.prompt))
+            reasons = list(dict.fromkeys(reasons))
+            evidence_text = st.memory.evidence_text()
+            gate_res = {
+                "ok": not reasons,
+                "reasons": reasons,
+                "warnings": [],
+                "honest_uncertain": bool(is_abstain_answer(candidate)),
+                "uncertainty_state": "insufficient" if is_abstain_answer(candidate) else "verified",
+                "structured_finalizer": True,
+                "evidence_ids": list(payload.get("evidence_ids") or []),
+                "unsupported_fields": list(payload.get("unsupported_fields") or []),
+                "evidence_overlap": answer_evidence_overlap(candidate, evidence_text) if evidence_text else 0.0,
+                "evidence_supports_abstain": evidence_supports_uncertainty(evidence_text),
+                "relevant_evidence_count": st.memory.relevant_evidence_count(candidate),
+            }
+        else:
+            evidence_text = st.memory.evidence_text()
+            gate_res = validate_answer(
+                candidate, st.contract,
+                evidence_count=st.memory.evidence_count(),
+                tool_round_done=st.tool_round_done,
+                needs_tool=st.needs_tool_round,
+                allow_uncertain=True,
+                fallback_abstain=fallback_abstain,
+                failure_statuses=st.memory.failure_statuses(),
+                prompt_for_contract=st.prompt,
+            )
+            gate_res["evidence_overlap"] = (
+                answer_evidence_overlap(candidate, evidence_text) if evidence_text else 0.0
+            )
+            gate_res["evidence_supports_abstain"] = evidence_supports_uncertainty(evidence_text)
+            gate_res["relevant_evidence_count"] = st.memory.relevant_evidence_count(candidate)
+            gate_res["structured_finalizer"] = False
+            gate_res["evidence_ids"] = []
+            gate_res["unsupported_fields"] = []
         warnings = list(gate_res.get("warnings") or [])
         extra_reasons: List[str] = []
         notes: List[str] = []
@@ -944,21 +1123,37 @@ class AgentLoop:
         st.memory.add_candidate(direct_candidate[:100], "rejected", ",".join(st.direct_reasons)[:80])
         log(f"direct answer rejected reasons={st.direct_reasons}")
 
+    def _parse_finalizer_answer(self, raw: str) -> Tuple[str, Dict[str, Any]]:
+        st = self.state
+        payload = parse_finalizer_output(raw)
+        answer_text = str(payload.get("answer") or "")
+        if payload.get("structured") and (
+            payload.get("schema_errors") or not answer_text.strip()
+        ):
+            # Keep the raw envelope as the gate candidate so schema errors are
+            # surfaced/rejected instead of silently turning into an empty answer.
+            candidate_text = raw
+        else:
+            candidate_text = answer_text
+        cleaned = clean_final_answer(candidate_text, st.prompt, st.contract) if candidate_text else ""
+        return cleaned, payload
+
     def _call_first_finalizer(self, final_messages: List[Dict[str, Any]],
                               final_timeout: float) -> Tuple[str, Dict[str, Any]]:
         st = self.state
         raw_answer = ""
         first_finalizer_msg: Dict[str, Any] = {}
+        st.finalizer_payload = {}
         try:
             st.finalization_stats["finalizer_calls"] += 1
             first_finalizer_msg = self._call_llm(
                 "finalizer", final_messages,
-                tools=None, max_tokens=FINALIZER_MAX_TOKENS,
+                tools=None, max_tokens=settings.finalizer_max_tokens,
                 timeout=final_timeout, temperature=0.0, retries=0,
                 deadline=st.hard_deadline - 1.5,
             )
             raw_answer = str(first_finalizer_msg.get("content") or "").strip()
-            st.answer = clean_final_answer(raw_answer, st.prompt, st.contract)
+            st.answer, st.finalizer_payload = self._parse_finalizer_answer(raw_answer)
             log(f"finalizer chars={len(raw_answer)} cleaned={len(st.answer)} timeout={final_timeout:.1f}s")
             if not raw_answer:
                 st.finalization_stats["empty_finalizer_responses"] += 1
@@ -981,20 +1176,20 @@ class AgentLoop:
             "content": (
                 "[Length retry] The previous finalizer response produced no answer text "
                 "because finish_reason=length. Retry once with a larger output budget "
-                f"(max_tokens={FINALIZER_LENGTH_RETRY_MAX_TOKENS}): keep internal reasoning "
+                f"(max_tokens={settings.finalizer_length_retry_max_tokens}): keep internal reasoning "
                 "brief and output the final answer text directly now."
             ),
         }]
         try:
             fm_len = self._call_llm(
                 "finalizer_length_retry", length_retry_messages,
-                tools=None, max_tokens=FINALIZER_LENGTH_RETRY_MAX_TOKENS,
+                tools=None, max_tokens=settings.finalizer_length_retry_max_tokens,
                 timeout=length_retry_timeout, temperature=0.0, retries=0,
                 deadline=st.hard_deadline - 1.3,
             )
             raw_answer = str(fm_len.get("content") or "").strip()
             if raw_answer:
-                st.answer = clean_final_answer(raw_answer, st.prompt, st.contract)
+                st.answer, st.finalizer_payload = self._parse_finalizer_answer(raw_answer)
                 st.final_messages = length_retry_messages
                 log(
                     f"finalizer length retry chars={len(raw_answer)} "
@@ -1035,12 +1230,12 @@ class AgentLoop:
             st.finalization_stats["compact_finalizer_calls"] += 1
             fm2 = self._call_llm(
                 "compact_finalizer", compact_messages,
-                tools=None, max_tokens=FINALIZER_MAX_TOKENS, timeout=compact_timeout,
+                tools=None, max_tokens=settings.finalizer_max_tokens, timeout=compact_timeout,
                 temperature=0.0, retries=0, deadline=st.hard_deadline - 1.2,
             )
             raw_answer = str(fm2.get("content") or "").strip()
             if raw_answer:
-                st.answer = clean_final_answer(raw_answer, st.prompt, st.contract)
+                st.answer, st.finalizer_payload = self._parse_finalizer_answer(raw_answer)
                 st.final_messages = compact_messages
                 log(f"compact finalizer chars={len(raw_answer)} cleaned={len(st.answer)} timeout={compact_timeout:.1f}s")
             else:
@@ -1050,6 +1245,38 @@ class AgentLoop:
         except Exception as exc:
             log(f"compact finalizer failed: {sanitize_error(str(exc), self.key)}")
             return ""
+
+    def _record_candidate_conflict(
+        self,
+        first_source: str,
+        first_candidate: str,
+        second_source: str,
+        second_candidate: str,
+    ) -> bool:
+        """Diagnose disagreement between two concrete candidates without overriding either.
+
+        ``_answers_conflict`` is intentionally confined to this diagnostic /
+        finalizer-adjudication path: conflicts are recorded in
+        ``gate_report["candidate_conflicts"]`` (both candidates and sources) and
+        later shown to the finalizer, instead of silently replacing an answer.
+        """
+        st = self.state
+        if not (first_candidate and second_candidate):
+            return False
+        if not _answers_conflict(first_candidate, second_candidate):
+            return False
+        conflict = {
+            "sources": [first_source, second_source],
+            "candidates": [first_candidate[:500], second_candidate[:500]],
+        }
+        conflicts = st.gate_report.setdefault("candidate_conflicts", [])
+        if conflict not in conflicts:
+            conflicts.append(conflict)
+        log(
+            f"candidate_conflict {first_source}={first_candidate[:120]!r} "
+            f"vs {second_source}={second_candidate[:120]!r} (recorded for adjudication)"
+        )
+        return True
 
     def _run_finalizers(self, final_timeout: float) -> str:
         st = self.state
@@ -1077,6 +1304,21 @@ class AgentLoop:
                 "\nThe direct answer was rejected by the gate for: " + ", ".join(st.direct_reasons)
                 + ". Fix ONLY those reasons while preserving the candidate's exact content and wording."
             )
+        conflicts = list(st.gate_report.get("candidate_conflicts") or [])
+        if conflicts:
+            lines = []
+            for idx, conflict in enumerate(conflicts[:4], 1):
+                sources = conflict.get("sources") or ["candidate_a", "candidate_b"]
+                candidates = conflict.get("candidates") or ["", ""]
+                lines.append(
+                    f"{idx}. {sources[0]}: {str(candidates[0])[:300]!r} | "
+                    f"{sources[1]}: {str(candidates[1])[:300]!r}"
+                )
+            final_prompt += (
+                "\nCandidate conflicts detected between prior outputs (adjudicate using the "
+                "collected evidence and output contract; do not guess or blindly keep one side):\n"
+                + "\n".join(lines)
+            )
         final_messages = list(st.messages)
         finalizer_base = FINALIZER_SYSTEM_PROMPT + f"\nCurrent date: {st.today} (UTC+8)."
         # Ensure the last system message carries the latest working memory
@@ -1100,27 +1342,22 @@ class AgentLoop:
         if not raw_answer:
             raw_answer = self._call_compact_finalizer(finalizer_base, final_prompt)
         if computed_candidate:
-            computed_candidate = _final_gate_rewrite_answer(computed_candidate, st.prompt)
-        if computed_candidate:
             if not st.answer:
                 cand_gate = self._submit_gate(computed_candidate)
                 if cand_gate.get("ok"):
                     st.answer = computed_candidate
+                    st.finalizer_payload = {}
                     st.finalization_stats["finalizer_override"] = True
                     log("finalizer_override used tool-backed candidate after empty finalizer")
                 else:
                     log(f"finalizer tool-backed candidate rejected: {cand_gate.get('reasons')}")
-            elif _answers_conflict(computed_candidate, st.answer):
-                # A concrete tool-result value outranks a conflicting
-                # compact-finalizer/abstention text.
-                cand_gate = self._submit_gate(computed_candidate)
-                if cand_gate.get("ok"):
-                    log(
-                        f"finalizer_override compact={st.answer[:160]!r} "
-                        f"candidate={computed_candidate[:160]!r}"
-                    )
-                    st.answer = computed_candidate
-                    st.finalization_stats["finalizer_override"] = True
+            elif computed_candidate and st.answer and computed_candidate != st.answer:
+                # Record a conflict for the gate diagnostics; never silently
+                # replace a non-empty finalizer answer with the tool candidate.
+                self._record_candidate_conflict(
+                    "computed_candidate", computed_candidate,
+                    "final_answer", st.answer,
+                )
         return computed_candidate
 
     def _apply_final_answer_fallbacks(self, computed_candidate: str) -> None:
@@ -1130,30 +1367,36 @@ class AgentLoop:
                 st.research_tool_outputs, st.prompt, st.contract,
             )
             if computed_candidate:
-                computed_candidate = _final_gate_rewrite_answer(computed_candidate, st.prompt)
-            if computed_candidate:
                 cand_gate = self._submit_gate(computed_candidate)
                 if cand_gate.get("ok"):
                     st.answer = computed_candidate
+                    st.finalizer_payload = {}
                     st.finalization_stats["finalizer_override"] = True
                     log("finalizer_override used tool-backed candidate without finalizer")
         if not st.answer:
             st.answer = clean_final_answer(st.last_content or "", st.prompt, st.contract)
+            st.finalizer_payload = {}
         if not st.answer:
             st.answer = submission_fallback_answer(st.prompt, st.contract, [])
-        if st.chain_candidate and (
-            not st.answer
-            or is_abstain_answer(st.answer)
-            or _answers_conflict(st.chain_candidate, st.answer)
-        ):
-            if st.answer and st.answer != st.chain_candidate:
-                log(
-                    f"chain_candidate_override final={st.answer[:120]!r} "
-                    f"chain={st.chain_candidate[:120]!r}"
+            st.finalizer_payload = {}
+        if st.chain_candidate:
+            if not st.answer or is_abstain_answer(st.answer):
+                if st.answer and st.answer != st.chain_candidate:
+                    log(
+                        f"chain_candidate_fallback final={st.answer[:120]!r} "
+                        f"chain={st.chain_candidate[:120]!r}"
+                    )
+                    st.finalization_stats["chain_candidate_override"] = True
+                st.answer = st.chain_candidate
+                st.finalizer_payload = {}
+            elif st.answer != st.chain_candidate:
+                # Preserve the concrete answer; record any disagreement as a
+                # diagnostic conflict instead of overriding it silently.
+                self._record_candidate_conflict(
+                    "final_answer", st.answer,
+                    "chain_candidate", st.chain_candidate,
                 )
-                st.finalization_stats["chain_candidate_override"] = True
-            st.answer = st.chain_candidate
-        st.answer = _final_gate_rewrite_answer(st.answer, st.prompt)
+        st.answer = st.answer.strip()
 
     def _finalize(self) -> None:
         st = self.state
@@ -1164,20 +1407,22 @@ class AgentLoop:
         st.final_messages = None
         direct_candidate = self._direct_research_candidate()
         st.chain_candidate = extract_direct_chain_path_candidate(st.research_tool_outputs, st.prompt)
-        if st.chain_candidate and (
-            not direct_candidate
-            or is_abstain_answer(direct_candidate)
-            or _answers_conflict(st.chain_candidate, direct_candidate)
-        ):
-            if direct_candidate and direct_candidate != st.chain_candidate:
-                log(
-                    f"chain_candidate_override direct={direct_candidate[:120]!r} "
-                    f"chain={st.chain_candidate[:120]!r}"
+        if st.chain_candidate:
+            if not direct_candidate or is_abstain_answer(direct_candidate):
+                if direct_candidate and direct_candidate != st.chain_candidate:
+                    log(
+                        f"chain_candidate_fallback direct={direct_candidate[:120]!r} "
+                        f"chain={st.chain_candidate[:120]!r}"
+                    )
+                    st.finalization_stats["chain_candidate_override"] = True
+                direct_candidate = st.chain_candidate
+            elif direct_candidate != st.chain_candidate:
+                # Keep the direct candidate and record the disagreement for the
+                # finalizer/gate instead of silently replacing it with the chain.
+                self._record_candidate_conflict(
+                    "direct_candidate", direct_candidate,
+                    "chain_candidate", st.chain_candidate,
                 )
-                st.finalization_stats["chain_candidate_override"] = True
-            direct_candidate = st.chain_candidate
-        if direct_candidate:
-            direct_candidate = _final_gate_rewrite_answer(direct_candidate, st.prompt)
         self._try_direct_candidate(direct_candidate)
         final_timeout = _budget_timeout(st.hard_deadline, margin=3.0, min_timeout=15.0, max_timeout=60.0)
         computed_candidate = ""
@@ -1315,7 +1560,8 @@ class AgentLoop:
                 "无法确定 or Unable to determine; keep that value and fix only the listed reason. "
                 "Evidence written in Traditional or Simplified Chinese is equivalent when matching wording. "
                 "Only if the evidence contains no support for any value at all may you state 无法确定 briefly; "
-                "do not fabricate a value." + specific_hints
+                "do not fabricate a value. Keep the required JSON object shape with answer/evidence_ids/"
+                "unsupported_fields." + specific_hints
             )
         retry_msgs = list(st.final_messages or []) + [{
             "role": "user",
@@ -1325,21 +1571,26 @@ class AgentLoop:
             st.finalization_stats["gate_retry_calls"] += 1
             rm = self._call_llm(
                 "gate_retry", retry_msgs,
-                tools=None, max_tokens=FINALIZER_MAX_TOKENS, timeout=retry_timeout,
+                tools=None, max_tokens=settings.finalizer_max_tokens, timeout=retry_timeout,
                 temperature=0.0, retries=0, deadline=st.hard_deadline - 1.5,
             )
-            retry_answer = clean_final_answer(str(rm.get("content") or "").strip(), st.prompt, st.contract)
-            retry_answer = _final_gate_rewrite_answer(retry_answer, st.prompt)
+            retry_raw = str(rm.get("content") or "").strip()
+            retry_answer, retry_payload = self._parse_finalizer_answer(retry_raw)
+            retry_answer = retry_answer.strip()
             if retry_answer:
-                retry_gate = self._submit_gate(retry_answer)
+                retry_gate = self._submit_gate(retry_answer, payload=retry_payload)
                 previous_concrete = bool(st.answer and not is_abstain_answer(st.answer))
                 if retry_gate.get("ok") and is_abstain_answer(retry_answer) and previous_concrete:
                     # Never let a retry overwrite an already computed
                     # concrete value with an abstention.
                     preserved_concrete = st.answer
                     log("final gate retry rejected: would replace concrete answer with abstention")
+                elif is_abstain_answer(retry_answer) and previous_concrete:
+                    preserved_concrete = st.answer
+                    log("final gate retry rejected: would replace concrete answer with abstention")
                 elif retry_gate.get("ok"):
                     st.answer = retry_answer
+                    st.finalizer_payload = retry_payload
                     final_gate = retry_gate
                     st.finalization_stats["gate_retry_accepted"] = True
                     log("final gate retry accepted")
@@ -1360,6 +1611,7 @@ class AgentLoop:
                 cov_gate = self._submit_gate(incomplete_answer, fallback_abstain=True)
                 if cov_gate.get("ok"):
                     st.answer = incomplete_answer
+                    st.finalizer_payload = {}
                     final_gate = cov_gate
                     final_gate["used_fallback"] = True
                     st.finalization_stats["coverage_downgrade"] = True
@@ -1367,14 +1619,14 @@ class AgentLoop:
                 else:
                     log(f"coverage_downgrade gate rejected reasons={cov_gate.get('reasons')}")
         if not final_gate.get("ok"):
-            alt = clean_final_answer(st.last_content or "", st.prompt, st.contract)
-            alt = _final_gate_rewrite_answer(alt, st.prompt)
+            alt = clean_final_answer(st.last_content or "", st.prompt, st.contract).strip()
             if alt and alt != st.answer and not (
                 is_abstain_answer(alt) and st.answer and not is_abstain_answer(st.answer)
             ):
                 alt_gate = self._submit_gate(alt)
                 if alt_gate.get("ok"):
                     st.answer = alt
+                    st.finalizer_payload = {}
                     final_gate = alt_gate
                     log("final gate fallback used last content")
         if not final_gate.get("ok") and preserved_concrete:
@@ -1396,6 +1648,7 @@ class AgentLoop:
                 f"fallback_ok={fallback_gate.get('ok')}"
             )
             st.answer = fallback
+            st.finalizer_payload = {}
             final_gate = fallback_gate
             final_gate["used_fallback"] = True
             if not fallback_gate.get("ok"):
@@ -1417,7 +1670,6 @@ class AgentLoop:
                 "ok": False,
                 "reasons": prior_reasons,
                 "warnings": list(final_gate.get("warnings") or []),
-                "probability": final_gate.get("probability"),
                 "evidence_overlap": final_gate.get("evidence_overlap"),
                 "honest_uncertain": False,
                 "uncertainty_state": "model_unavailable",
@@ -1433,7 +1685,6 @@ class AgentLoop:
             "ok": bool(final_gate.get("ok")),
             "reasons": list(final_gate.get("reasons") or []),
             "warnings": list(final_gate.get("warnings") or []),
-            "probability": final_gate.get("probability"),
             "evidence_overlap": final_gate.get("evidence_overlap"),
             "honest_uncertain": bool(final_gate.get("honest_uncertain")),
             "uncertainty_state": final_gate.get("uncertainty_state") or "unknown",
@@ -1444,6 +1695,10 @@ class AgentLoop:
             "model_failure_count": int(st.model_failures),
             "last_model_error": st.last_model_error[:300],
             "finalizer_override": bool(st.finalization_stats.get("finalizer_override")),
+            "structured_finalizer": bool(final_gate.get("structured_finalizer")),
+            "evidence_ids": list(final_gate.get("evidence_ids") or []),
+            "unsupported_fields": list(final_gate.get("unsupported_fields") or []),
+            "candidate_conflicts": list(st.gate_report.get("candidate_conflicts") or []),
         }
         st.gate_report = gate_report
         st.memory.add_candidate(
@@ -1462,7 +1717,7 @@ class AgentLoop:
 
     def _run_final_gate(self) -> None:
         st = self.state
-        final_gate = self._submit_gate(st.answer)
+        final_gate = self._submit_gate(st.answer, payload=st.finalizer_payload)
         if final_gate.get("warnings"):
             log(f"final gate soft warnings={final_gate.get('warnings')}")
         if not final_gate.get("ok"):
@@ -1475,6 +1730,10 @@ class AgentLoop:
                 "json_schema_type_mismatch", "json_schema_missing_keys",
                 "too_long_for_contract",
                 "strict_output_format_violated", "truncated_long_answer",
+                "finalizer_invalid_json", "finalizer_schema_missing_keys",
+                "finalizer_answer_not_string", "finalizer_evidence_ids_type",
+                "finalizer_unsupported_fields_type", "finalizer_unknown_evidence_id",
+                "finalizer_empty_answer",
             }
             pending_collected = 0
             preserved_concrete = ""
@@ -1490,7 +1749,9 @@ class AgentLoop:
                 and not st.memory.pending_image_urls()
                 and st.hard_deadline - time.time() > 6.0
             ):
-                alt_gate = self._submit_gate(st.answer, fallback_abstain=True)
+                alt_gate = self._submit_gate(
+                    st.answer, fallback_abstain=True, payload=st.finalizer_payload,
+                )
                 if alt_gate.get("ok"):
                     final_gate = alt_gate
                     log("honest uncertainty accepted without gate retry (no unprocessed image evidence)")
@@ -1521,10 +1782,9 @@ class AgentLoop:
             dbg.mkdir(parents=True, exist_ok=True)
             stamp = datetime.now(timezone.utc).strftime("%H%M%S") + "_" + hashlib.sha1((st.prompt + str(time.time())).encode("utf-8", "replace")).hexdigest()[:6]
             (dbg / f"trace_{stamp}.jsonl").write_text(st.trace_path.read_text(encoding="utf-8", errors="replace"), encoding="utf-8")
-            if st.decision_path.is_file():
-                (dbg / f"decision_{stamp}.jsonl").write_text(st.decision_path.read_text(encoding="utf-8", errors="replace"), encoding="utf-8")
             (dbg / f"summary_{stamp}.json").write_text(json.dumps({
                 "prompt": st.prompt, "answer": st.answer, "contract": st.contract.to_dict(),
+                "contract_source": st.contract_source,
                 "task_score": st.task_score, "evidence_count": st.memory.evidence_count(),
                 "relevant_evidence_count": st.gate_report.get("relevant_evidence_count"),
                 "evidence_report": st.memory.evidence_report(),
@@ -1548,7 +1808,7 @@ class AgentLoop:
                 },
                 "finalization": st.finalization_stats,
                 "finalizer_override": bool(st.finalization_stats.get("finalizer_override")),
-                "gate": st.gate_report, "trace": str(st.trace_path), "decision_trace": str(st.decision_path),
+                "gate": st.gate_report, "trace": str(st.trace_path),
             }, ensure_ascii=False, indent=2), encoding="utf-8")
         except Exception as exc:
             log(f"debug copy failed: {type(exc).__name__}: {exc}")

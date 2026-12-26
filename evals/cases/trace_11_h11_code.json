@@ -1,0 +1,53 @@
+{
+  "id": "trace_11_h11_code",
+  "prompt": "写一个 Python 程序，计算列表 [17, 4, 23, 8, 15, 42] 中所有偶数的和。只输出数字，不要解释。",
+  "files": {},
+  "responses": [
+    {
+      "content": "",
+      "tool_calls": [
+        {
+          "id": "call_trace_1",
+          "type": "function",
+          "function": {
+            "name": "run_python",
+            "arguments": "{\"code\": \"print(sum(x for x in [17, 4, 23, 8, 15, 42] if x % 2 == 0))\"}"
+          }
+        }
+      ],
+      "usage": {
+        "prompt_tokens": 16,
+        "completion_tokens": 16,
+        "total_tokens": 32
+      }
+    },
+    {
+      "content": "54",
+      "usage": {
+        "prompt_tokens": 8,
+        "completion_tokens": 8,
+        "total_tokens": 16
+      }
+    },
+    {
+      "content": "{\"answer\": \"54\", \"evidence_ids\": [], \"unsupported_fields\": []}",
+      "usage": {
+        "prompt_tokens": 15,
+        "completion_tokens": 15,
+        "total_tokens": 30
+      }
+    }
+  ],
+  "expect": {
+    "answer": "54",
+    "grader": "exact"
+  },
+  "meta": {
+    "source": "desensitized-real-trace",
+    "origin": "heldout_runs/starter_v1/round_11_h11_code",
+    "frozen_model_outputs": true,
+    "sanitized": true,
+    "token_usage": "estimated_from_char_length",
+    "contract_turn": "skipped_by_default_fallback"
+  }
+}

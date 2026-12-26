@@ -1,7 +1,4 @@
-"""Search, fetch, link extraction and crawl services (FetchService).
-
-`owner` 是 ToolExecutor 门面，测试靠 patch 门面注入假实现，勿直接改回环。
-"""
+"""Search, fetch, link extraction and crawl services (FetchService)."""
 
 from __future__ import annotations
 
@@ -15,29 +12,15 @@ import time
 import xml.etree.ElementTree as ET
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup, NavigableString
 
-from .config import (
-    DEAD_HOST_COOLDOWN_S,
-    FETCH_RETRY_BACKOFF_S,
-    MAX_FETCH_CHARS,
-    MAX_SEARCH_QUERIES,
-    MAX_TOOL_RESULT_CHARS,
-    MIRROR_COOLDOWN_S,
-    READER_CONNECT_TIMEOUT_S,
-    READER_TIMEOUT_S,
-    REDIRECT_FOLLOW_TIMEOUT_S,
-    SEARCH_FALLBACK_TIMEOUT_S,
-    SEARCH_TIMEOUT_CJK_S,
-    SEARCH_TIMEOUT_S,
-    WEB_LINKS_TIMEOUT_S,
-    log,
-)
+from .config import settings, log
 from .net import (
     HTML_HEADERS_MOBILE,
     HTML_HEADERS_PC,
@@ -70,171 +53,34 @@ from .textutil import (
     relevance_score,
 )
 
-class FetchService:
-    """Web search/fetch/crawl service bound to a ToolExecutor owner."""
-
-    def __init__(self, owner: Any) -> None:
-        self.owner = owner
-
-    def is_seen_url(self, url: str) -> bool:
-        return _url_seen_key(url) in self.owner.seen_urls
-
-    def _provider_available(self, name: str) -> bool:
-        state = self.owner.provider_health.get(name) or {}
-        return float(state.get("cooldown_until") or 0.0) <= time.time()
-
-    def _note_provider_result(self, name: str, ok: bool) -> None:
-        state = self.owner.provider_health.setdefault(name, {
-            "success": 0, "failure": 0, "consecutive_failures": 0, "cooldown_until": 0.0,
-        })
-        state["last_ok"] = bool(ok)
-        state["last_at"] = round(time.time(), 3)
-        if ok:
-            state["success"] = int(state.get("success") or 0) + 1
-            state["consecutive_failures"] = 0
-            state["cooldown_until"] = 0.0
-        else:
-            state["failure"] = int(state.get("failure") or 0) + 1
-            state["consecutive_failures"] = int(state.get("consecutive_failures") or 0) + 1
-            if state["consecutive_failures"] >= 2:
-                state["cooldown_until"] = time.time() + self.owner.provider_cooldown_seconds
-
-    # ----------------------------- search -----------------------------
-    def web_search(self, args: Dict[str, Any]) -> str:
-        queries: List[str] = []
-        if isinstance(args.get("queries"), list):
-            queries.extend(str(q).strip() for q in args["queries"] if str(q).strip())
-        if args.get("query"):
-            queries.insert(0, str(args["query"]).strip())
-        # unique, cap
-        queries = list(dict.fromkeys(q for q in queries if q))[:MAX_SEARCH_QUERIES]
-        if not queries:
-            return "ERROR: web_search requires a non-empty 'query' or 'queries' list."
-        max_results = int(args.get("max_results") or 6)
-        max_results = max(4, min(10, max_results))
-
-        all_out_parts: List[str] = []
-        pending: List[str] = []
-        for q in queries:
-            if q in self.owner.search_cache:
-                all_out_parts.append(self.owner.search_cache[q])
-            else:
-                pending.append(q)
+@dataclass
+class FetchProviders:
+    """Provider health and search-result cache shared across searches."""
+    health: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    search_cache: Dict[str, str] = field(default_factory=dict)
+    cooldown_seconds: float = 90.0
 
 
-        if pending:
-            with ThreadPoolExecutor(max_workers=min(MAX_SEARCH_QUERIES, len(pending))) as ex:
-                futs = {ex.submit(self._run_search_query, q, max_results): q for q in pending}
-                got: Dict[str, str] = {}
-                for fut in as_completed(futs):
-                    q, text = fut.result()
-                    got[q] = text
-                    self.owner.search_cache[q] = text
-                for q in pending:
-                    all_out_parts.append(got.get(q, f"Query: {q}\n(search failed)"))
-        return "\n\n".join(all_out_parts)[:12000]
+@dataclass
+class FetchNetPolicy:
+    """Per-executor network caches, cooldowns and seen-URL state."""
+    fetch_cache: Dict[Any, str] = field(default_factory=dict)
+    dead_hosts: Dict[str, float] = field(default_factory=dict)
+    host_failure_counts: Dict[str, int] = field(default_factory=dict)
+    seen_short_pages: Dict[str, str] = field(default_factory=dict)
+    seen_urls: Set[str] = field(default_factory=set)
+    mirror_timeout_until: float = 0.0
 
-    def _run_search_query(self, q: str, max_results: int) -> Tuple[str, str]:
-        # Chinese queries: Baidu mobile (strong local snippets) + SearXNG
-        # (global index) + Bing RSS. English/other queries: SearXNG plugin
-        # first (real English/global results), then Bing RSS; Baidu is only
-        # a fallback because it often returns dictionary/translation noise.
-        cjk = bool(re.search(r"[\u4e00-\u9fff]", q))
-        plugins = plugin_search_jobs(q, max_results + 2, timeout_cap=9.0)
-        if cjk:
-            primary = [
-                ("baidu", lambda: baidu_search(q, max_results, timeout=7.0)),
-                *plugins,
-                ("bing", lambda: bing_search(q, max_results, timeout=5.0)),
-            ]
-            order = [name for name, _ in primary]
-        else:
-            primary = [
-                *plugins,
-                ("bing", lambda: bing_search(q, max_results, timeout=5.5)),
-            ]
-            order = [name for name, _ in primary]
-        skipped = [name for name, _ in primary if not self._provider_available(name)]
-        if skipped:
-            log(f"provider cooldown skipped={skipped}")
-        primary = [(name, fn) for name, fn in primary if self._provider_available(name)]
-        order = [name for name, _ in primary]
-        got: Dict[str, List[Dict[str, str]]] = {}
-        # Hard wall-clock cap: one slow/blocked provider must not stretch
-        # the whole search round (e.g. captcha pages or hung connections).
-        primary_budget = SEARCH_TIMEOUT_CJK_S if cjk else SEARCH_TIMEOUT_S
-        got = run_jobs_bounded(primary, timeout=primary_budget)
-        for name in order:
-            self._note_provider_result(name, bool(got.get(name)))
-        merged: List[Dict[str, str]] = []
-        seen = set()
 
-        def add_results(items: List[Dict[str, str]]) -> None:
-            for src in items:
-                canon = canonical_url(src.get("url", "")) or src.get("url", "")
-                if not canon or canon in seen:
-                    continue
-                seen.add(canon)
-                merged.append(src)
+class FetchDownloader:
+    """HTTP transport: persistent session, SSRF checks and download saving."""
 
-        for name in order:
-            add_results(got.get(name, []))
-        # Round 2 fallbacks run concurrently with short timeouts so a
-        # blocked provider can never stall the whole search round.
-        # Also trigger when the primary results are numerous but lexically
-        # unrelated to the query (common for Chinese how/why questions).
-        q_units = content_tokens(q)
-        need_hits = 2 if len(q_units) >= 2 else 1
-        quality_hits = sum(
-            1 for src in merged
-            if relevance_score(q, src.get("title", ""), src.get("snippet", "")) >= need_hits
-        )
-        need_fallback = len(merged) < 4 or (bool(q_units) and quality_hits < 2)
-        if need_fallback:
-            if cjk:
-                fb = [
-                    ("toutiao", lambda: toutiao_search(q, max_results, timeout=4.5)),
-                    ("so360", lambda: so360_search(q, max_results, timeout=4.5)),
-                    ("wikipedia", lambda: wikipedia_search(q, 4, timeout=3.0)),
-                ]
-            elif len(merged) == 0:
-                fb = [
-                    ("baidu", lambda: baidu_search(q, max_results, timeout=4.5)),
-                    ("wikipedia", lambda: wikipedia_search(q, 4, timeout=3.0)),
-                ]
-            else:
-                fb = []
-            fb = [(name, fn) for name, fn in fb if self._provider_available(name)]
-            try:
-                fb_jobs = fb
-                for fname, res2 in run_jobs_bounded(fb_jobs, timeout=SEARCH_FALLBACK_TIMEOUT_S).items():
-                    self._note_provider_result(fname, bool(res2))
-                    add_results(res2 or [])
-            except Exception as exc:
-                log(f"_run_search_query: 忽略 {type(exc).__name__}: {exc}")
-        if cjk and q_units:
-            # Keep the best lexical matches near the top while preserving
-            # provider order among ties.
-            merged.sort(
-                key=lambda src: relevance_score(q, src.get("title", ""), src.get("snippet", "")),
-                reverse=True,
-            )
-        merged = merged[: max_results]
-        if not merged:
-            text = f"Query: {q}\n(no results from available search providers)"
-        else:
-            rows = [f"Query: {q}"]
-            for idx, src in enumerate(merged, 1):
-                rows.append(
-                    f"[{idx}] {src.get('title', '')}\n"
-                    f"URL: {src.get('url', '')}\n"
-                    f"Snippet: {src.get('snippet', '')}"
-                )
-            text = "\n".join(rows)
-        return q, text[:4200]
+    def __init__(self, root: Path, downloads: Path) -> None:
+        self.root = root
+        self.downloads = downloads
+        self.session = requests.Session()
 
-    # ----------------------------- fetch -----------------------------
-    def _read_response(
+    def read_response(
         self, url: str, timeout: float = 12.0,
         post_data: Optional[Any] = None,
         headers: Optional[Dict[str, str]] = None,
@@ -251,7 +97,7 @@ class FetchService:
             for k, v in dict(headers).items():
                 if str(k).strip() and v is not None:
                     req_headers[str(k).strip()] = str(v)
-        session = self.owner.session
+        session = self.session
         current = url
         method = "POST" if post_data is not None else "GET"
         data = post_data
@@ -309,15 +155,196 @@ class FetchService:
             # response is closed above. Connection errors propagate to caller.
             raise
 
-    def _save_download(self, url: str, raw: bytes, ext: str) -> str:
+    def save_download(self, url: str, raw: bytes, ext: str) -> str:
         try:
-            self.owner.downloads.mkdir(parents=True, exist_ok=True)
-            path = self.owner.downloads / safe_filename_from_url(url, ext)
+            self.downloads.mkdir(parents=True, exist_ok=True)
+            path = self.downloads / safe_filename_from_url(url, ext)
             path.write_bytes(raw)
-            return str(path.relative_to(self.owner.root)).replace("\\", "/")
+            return str(path.relative_to(self.root)).replace("\\", "/")
         except Exception as exc:
             log(f"save download failed: {type(exc).__name__}: {exc}")
             return ""
+
+
+class FetchService:
+    """Web search/fetch/crawl service with injected collaborators."""
+
+    def __init__(self, workspace: Any, providers: FetchProviders,
+                 net_policy: FetchNetPolicy, downloader: FetchDownloader) -> None:
+        self.workspace = workspace
+        self.providers = providers
+        self.net_policy = net_policy
+        self.downloader = downloader
+
+    def is_seen_url(self, url: str) -> bool:
+        return _url_seen_key(url) in self.net_policy.seen_urls
+
+    def _provider_available(self, name: str) -> bool:
+        state = self.providers.health.get(name) or {}
+        return float(state.get("cooldown_until") or 0.0) <= time.time()
+
+    def _note_provider_result(self, name: str, ok: bool) -> None:
+        state = self.providers.health.setdefault(name, {
+            "success": 0, "failure": 0, "consecutive_failures": 0, "cooldown_until": 0.0,
+        })
+        state["last_ok"] = bool(ok)
+        state["last_at"] = round(time.time(), 3)
+        if ok:
+            state["success"] = int(state.get("success") or 0) + 1
+            state["consecutive_failures"] = 0
+            state["cooldown_until"] = 0.0
+        else:
+            state["failure"] = int(state.get("failure") or 0) + 1
+            state["consecutive_failures"] = int(state.get("consecutive_failures") or 0) + 1
+            if state["consecutive_failures"] >= 2:
+                state["cooldown_until"] = time.time() + self.providers.cooldown_seconds
+
+    # ----------------------------- search -----------------------------
+    def web_search(self, args: Dict[str, Any]) -> str:
+        queries: List[str] = []
+        if isinstance(args.get("queries"), list):
+            queries.extend(str(q).strip() for q in args["queries"] if str(q).strip())
+        if args.get("query"):
+            queries.insert(0, str(args["query"]).strip())
+        # unique, cap
+        queries = list(dict.fromkeys(q for q in queries if q))[:settings.max_search_queries]
+        if not queries:
+            return "ERROR: web_search requires a non-empty 'query' or 'queries' list."
+        max_results = int(args.get("max_results") or 6)
+        max_results = max(4, min(10, max_results))
+
+        all_out_parts: List[str] = []
+        pending: List[str] = []
+        for q in queries:
+            if q in self.providers.search_cache:
+                all_out_parts.append(self.providers.search_cache[q])
+            else:
+                pending.append(q)
+
+
+        if pending:
+            with ThreadPoolExecutor(max_workers=min(settings.max_search_queries, len(pending))) as ex:
+                futs = {ex.submit(self._run_search_query, q, max_results): q for q in pending}
+                got: Dict[str, str] = {}
+                for fut in as_completed(futs):
+                    q, text = fut.result()
+                    got[q] = text
+                    self.providers.search_cache[q] = text
+                for q in pending:
+                    all_out_parts.append(got.get(q, f"Query: {q}\n(search failed)"))
+        return "\n\n".join(all_out_parts)[:12000]
+
+    def _run_search_query(self, q: str, max_results: int) -> Tuple[str, str]:
+        # Chinese queries: Baidu mobile (strong local snippets) + SearXNG
+        # (global index) + Bing RSS. English/other queries: SearXNG plugin
+        # first (real English/global results), then Bing RSS; Baidu is only
+        # a fallback because it often returns dictionary/translation noise.
+        cjk = bool(re.search(r"[\u4e00-\u9fff]", q))
+        plugins = plugin_search_jobs(q, max_results + 2, timeout_cap=9.0)
+        if cjk:
+            primary = [
+                ("baidu", lambda: baidu_search(q, max_results, timeout=7.0)),
+                *plugins,
+                ("bing", lambda: bing_search(q, max_results, timeout=5.0)),
+            ]
+            order = [name for name, _ in primary]
+        else:
+            primary = [
+                *plugins,
+                ("bing", lambda: bing_search(q, max_results, timeout=5.5)),
+            ]
+            order = [name for name, _ in primary]
+        skipped = [name for name, _ in primary if not self._provider_available(name)]
+        if skipped:
+            log(f"provider cooldown skipped={skipped}")
+        primary = [(name, fn) for name, fn in primary if self._provider_available(name)]
+        order = [name for name, _ in primary]
+        got: Dict[str, List[Dict[str, str]]] = {}
+        # Hard wall-clock cap: one slow/blocked provider must not stretch
+        # the whole search round (e.g. captcha pages or hung connections).
+        primary_budget = settings.search_timeout_cjk_s if cjk else settings.search_timeout_s
+        got = run_jobs_bounded(primary, timeout=primary_budget)
+        for name in order:
+            self._note_provider_result(name, bool(got.get(name)))
+        merged: List[Dict[str, str]] = []
+        seen = set()
+
+        def add_results(items: List[Dict[str, str]]) -> None:
+            for src in items:
+                canon = canonical_url(src.get("url", "")) or src.get("url", "")
+                if not canon or canon in seen:
+                    continue
+                seen.add(canon)
+                merged.append(src)
+
+        for name in order:
+            add_results(got.get(name, []))
+        # Round 2 fallbacks run concurrently with short timeouts so a
+        # blocked provider can never stall the whole search round.
+        # Also trigger when the primary results are numerous but lexically
+        # unrelated to the query (common for Chinese how/why questions).
+        q_units = content_tokens(q)
+        need_hits = 2 if len(q_units) >= 2 else 1
+        quality_hits = sum(
+            1 for src in merged
+            if relevance_score(q, src.get("title", ""), src.get("snippet", "")) >= need_hits
+        )
+        need_fallback = len(merged) < 4 or (bool(q_units) and quality_hits < 2)
+        if need_fallback:
+            if cjk:
+                fb = [
+                    ("toutiao", lambda: toutiao_search(q, max_results, timeout=4.5)),
+                    ("so360", lambda: so360_search(q, max_results, timeout=4.5)),
+                    ("wikipedia", lambda: wikipedia_search(q, 4, timeout=3.0)),
+                ]
+            elif len(merged) == 0:
+                fb = [
+                    ("baidu", lambda: baidu_search(q, max_results, timeout=4.5)),
+                    ("wikipedia", lambda: wikipedia_search(q, 4, timeout=3.0)),
+                ]
+            else:
+                fb = []
+            fb = [(name, fn) for name, fn in fb if self._provider_available(name)]
+            try:
+                fb_jobs = fb
+                for fname, res2 in run_jobs_bounded(fb_jobs, timeout=settings.search_fallback_timeout_s).items():
+                    self._note_provider_result(fname, bool(res2))
+                    add_results(res2 or [])
+            except Exception as exc:
+                log(f"_run_search_query: 忽略 {type(exc).__name__}: {exc}")
+        if cjk and q_units:
+            # Keep the best lexical matches near the top while preserving
+            # provider order among ties.
+            merged.sort(
+                key=lambda src: relevance_score(q, src.get("title", ""), src.get("snippet", "")),
+                reverse=True,
+            )
+        merged = merged[: max_results]
+        if not merged:
+            text = f"Query: {q}\n(no results from available search providers)"
+        else:
+            rows = [f"Query: {q}"]
+            for idx, src in enumerate(merged, 1):
+                rows.append(
+                    f"[{idx}] {src.get('title', '')}\n"
+                    f"URL: {src.get('url', '')}\n"
+                    f"Snippet: {src.get('snippet', '')}"
+                )
+            text = "\n".join(rows)
+        return q, text[:4200]
+
+    # ----------------------------- fetch -----------------------------
+    def _read_response(
+        self, url: str, timeout: float = 12.0,
+        post_data: Optional[Any] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        return self.downloader.read_response(
+            url, timeout=timeout, post_data=post_data, headers=headers,
+        )
+
+    def _save_download(self, url: str, raw: bytes, ext: str) -> str:
+        return self.downloader.save_download(url, raw, ext)
 
     @staticmethod
     def _extract_pdf(raw: bytes) -> str:
@@ -611,7 +638,7 @@ class FetchService:
             last_exc: Optional[Exception] = None
             for attempt in range(2):
                 try:
-                    resp = self.owner._read_response(url, **read_kwargs)
+                    resp = self._read_response(url, **read_kwargs)
                     last_exc = None
                     break
                 except Exception as exc:
@@ -622,7 +649,7 @@ class FetchService:
                         or "timed out" in msg or "connection" in msg or "reset" in msg
                     )
                     if attempt == 0 and transient:
-                        time.sleep(FETCH_RETRY_BACKOFF_S)
+                        time.sleep(settings.fetch_retry_backoff_s)
                         continue
                     break
             if last_exc is not None:
@@ -633,7 +660,7 @@ class FetchService:
             text_exc = str(exc).lower()
             timed_out = isinstance(exc, requests.exceptions.Timeout) or "timed out" in text_exc
             if timed_out and is_archive_mirror(url):
-                self.owner.mirror_timeout_until = time.time() + MIRROR_COOLDOWN_S
+                self.net_policy.mirror_timeout_until = time.time() + settings.mirror_cooldown_s
             # Do NOT cache transient read/connection failures and do NOT mark
             # a host dead after a timeout: in multi-URL fetches the host is
             # clearly alive, and the model/user may legitimately retry later.
@@ -641,12 +668,12 @@ class FetchService:
             if not timed_out and not isinstance(exc, requests.exceptions.ConnectionError):
                 try:
                     jina_url = "https://r.jina.ai/" + url
-                    rr = requests.get(jina_url, headers={"User-Agent": PC_UA, "Accept": "text/plain"}, timeout=(READER_CONNECT_TIMEOUT_S, READER_TIMEOUT_S))
+                    rr = requests.get(jina_url, headers={"User-Agent": PC_UA, "Accept": "text/plain"}, timeout=(settings.reader_connect_timeout_s, settings.reader_timeout_s))
                     if rr.status_code == 200 and len(rr.text.strip()) > 150:
                         txt = f"URL: {url}\n[via reader fallback]\n\n{rr.text.strip()}"
                         txt = self._filter_focus(txt, focus, max_chars)
                         out = txt[:max_chars]
-                        self.owner.fetch_cache[cache_key] = out
+                        self.net_policy.fetch_cache[cache_key] = out
                         return None, out
                 except Exception as exc:
                     log(f"_fetch_with_retries: 忽略 {type(exc).__name__}: {exc}")
@@ -676,7 +703,7 @@ class FetchService:
                 break
             client_redirects.append(target)
             try:
-                resp = self.owner._read_response(target, timeout=REDIRECT_FOLLOW_TIMEOUT_S)
+                resp = self._read_response(target, timeout=settings.redirect_follow_timeout_s)
             except Exception as exc:
                 log(f"client redirect fetch failed: {type(exc).__name__}: {exc}")
                 break
@@ -691,19 +718,19 @@ class FetchService:
         final_url = resp["final_url"]
         if status >= 400:
             if status in (401, 403, 412, 429, 451):
-                self.owner.dead_hosts[host_key] = time.time() + DEAD_HOST_COOLDOWN_S
+                self.net_policy.dead_hosts[host_key] = time.time() + settings.dead_host_cooldown_s
             elif status >= 500:
-                self.owner._host_failure_counts[host_key] = self.owner._host_failure_counts.get(host_key, 0) + 1
-                if self.owner._host_failure_counts[host_key] >= 2:
-                    self.owner.dead_hosts[host_key] = time.time() + DEAD_HOST_COOLDOWN_S
+                self.net_policy.host_failure_counts[host_key] = self.net_policy.host_failure_counts.get(host_key, 0) + 1
+                if self.net_policy.host_failure_counts[host_key] >= 2:
+                    self.net_policy.dead_hosts[host_key] = time.time() + settings.dead_host_cooldown_s
             out = f"HTTP {status} for {final_url}\n(blocked/not found; try another source or search result)"
             if client_redirects:
                 out += "\n(client redirect: " + " -> ".join(client_redirects) + ")"
-            self.owner.fetch_cache[cache_key] = out
+            self.net_policy.fetch_cache[cache_key] = out
             return out
-        self.owner._host_failure_counts[host_key] = 0
-        if host_key in self.owner.dead_hosts:
-            self.owner.dead_hosts.pop(host_key, None)
+        self.net_policy.host_failure_counts[host_key] = 0
+        if host_key in self.net_policy.dead_hosts:
+            self.net_policy.dead_hosts.pop(host_key, None)
         _tc = getattr(self, "_host_timeout_counts", None)
         if isinstance(_tc, dict) and host_key in _tc:
             _tc[host_key] = 0
@@ -712,13 +739,13 @@ class FetchService:
         if req_path and not fin_path:
             # Requested a specific page but landed on the site homepage — usually
             # a login wall / anti-bot redirect. Don't waste more rounds here.
-            self.owner.dead_hosts[host_key] = time.time() + DEAD_HOST_COOLDOWN_S
+            self.net_policy.dead_hosts[host_key] = time.time() + settings.dead_host_cooldown_s
             out = (
                 f"FETCH BLOCKED for {url}: redirected to homepage ({final_url}) — likely login wall or "
                 "anti-bot redirect. Do not retry this domain; use another source, a cached mirror, or "
                 "search exact phrases/IDs and read snippets."
             )
-            self.owner.fetch_cache[cache_key] = out
+            self.net_policy.fetch_cache[cache_key] = out
             return out
         return None
 
@@ -843,20 +870,20 @@ class FetchService:
         page_hash = hashlib.sha1(visible_body.encode("utf-8", "replace")).hexdigest()
         if visible_len < 220:
             header += "(page text is very short; likely JS-rendered or blocked. If the saved HTML contains embedded data such as var data/__NEXT_DATA__/ytInitialData/window.__INITIAL_STATE__/application/ld+json, parse the Saved file with run_python.)\n"
-            first_url = self.owner._seen_short_pages.get(page_hash)
+            first_url = self.net_policy.seen_short_pages.get(page_hash)
             if first_url and first_url != final_url:
                 header += (
                     f"(identical short/JS-shell HTML was already fetched at {first_url}; "
                     "stop fetching more pages on this template/domain — go to search snippets, "
                     "an alternate source, or report unavailable.)\n"
                 )
-                self.owner.dead_hosts[host_key] = time.time() + DEAD_HOST_COOLDOWN_S
+                self.net_policy.dead_hosts[host_key] = time.time() + settings.dead_host_cooldown_s
             else:
-                self.owner._seen_short_pages[page_hash] = final_url
+                self.net_policy.seen_short_pages[page_hash] = final_url
         return header + "\n" + self._filter_focus(body, focus, max_chars)
 
     def fetch_one(
-        self, url: str, focus: str = "", max_chars: int = MAX_FETCH_CHARS,
+        self, url: str, focus: str = "", max_chars: int = settings.max_fetch_chars,
         post_data: Optional[Any] = None,
         headers: Optional[Dict[str, str]] = None,
     ) -> str:
@@ -867,26 +894,26 @@ class FetchService:
             return f"ERROR: invalid URL: {url[:120]}"
         if is_private_host(url):
             return "ERROR: private/local URLs are not allowed."
-        max_chars = max(1500, min(200000, int(max_chars or MAX_FETCH_CHARS)))
+        max_chars = max(1500, min(200000, int(max_chars or settings.max_fetch_chars)))
         post_key = json.dumps(post_data, sort_keys=True, ensure_ascii=False) if post_data is not None else ""
         headers_key = json.dumps(headers or {}, sort_keys=True, ensure_ascii=False) if headers else ""
         cache_key = (url, focus, max_chars, post_key, headers_key)
-        if cache_key in self.owner.fetch_cache:
-            return self.owner.fetch_cache[cache_key]
+        if cache_key in self.net_policy.fetch_cache:
+            return self.net_policy.fetch_cache[cache_key]
         host_key = registrable_host(url)
-        if self.owner.dead_hosts.get(host_key, 0) > time.time():
+        if self.net_policy.dead_hosts.get(host_key, 0) > time.time():
             out = (
                 f"FETCH SKIPPED for {url}: domain {host_key} already timed out/was blocked in this task. "
                 "Do not retry this site; use another source or a search snippet."
             )
-            self.owner.fetch_cache[cache_key] = out
+            self.net_policy.fetch_cache[cache_key] = out
             return out
-        if self.owner.mirror_timeout_until > time.time() and is_archive_mirror(url):
+        if self.net_policy.mirror_timeout_until > time.time() and is_archive_mirror(url):
             out = (
                 f"FETCH SKIPPED for {url}: an archive/mirror copy already timed out in this task. "
                 "Do not try another archive host; use search snippets or another independent source."
             )
-            self.owner.fetch_cache[cache_key] = out
+            self.net_policy.fetch_cache[cache_key] = out
             return out
         read_kwargs: Dict[str, Any] = {"timeout": 14.0}
         if post_data is not None:
@@ -913,7 +940,7 @@ class FetchService:
             header, final_url, ctype, raw, focus, max_chars, low_url, host_key,
         )
         out = out[: max_chars + 1200]
-        self.owner.fetch_cache[cache_key] = out
+        self.net_policy.fetch_cache[cache_key] = out
         return out
 
     def web_fetch(self, args: Dict[str, Any]) -> str:
@@ -926,23 +953,23 @@ class FetchService:
         if not urls:
             return "ERROR: web_fetch requires 'url' or 'urls'."
         focus = str(args.get("focus") or "").strip()
-        max_chars = int(args.get("max_chars") or MAX_FETCH_CHARS)
+        max_chars = int(args.get("max_chars") or settings.max_fetch_chars)
         post_data = args.get("post_data")
         headers = args.get("headers") if isinstance(args.get("headers"), dict) else None
         if post_data is not None and not isinstance(post_data, (dict, str)):
             post_data = json.dumps(post_data, ensure_ascii=False)
         if len(urls) == 1:
             if post_data is None and not headers:
-                return self.owner.fetch_one(urls[0], focus, max_chars)
-            return self.owner.fetch_one(urls[0], focus, max_chars, post_data=post_data, headers=headers)
+                return self.fetch_one(urls[0], focus, max_chars)
+            return self.fetch_one(urls[0], focus, max_chars, post_data=post_data, headers=headers)
         # Novelty is judged against URLs printed by earlier tool results, so
         # hand-typed subdomains can be flagged before they waste a whole batch.
-        novel = [not self.owner.is_seen_url(u) for u in urls]
+        novel = [not self.is_seen_url(u) for u in urls]
         with ThreadPoolExecutor(max_workers=min(8, len(urls))) as ex:
             if post_data is None and not headers:
-                futs = [ex.submit(self.owner.fetch_one, u, focus, max_chars) for u in urls]
+                futs = [ex.submit(self.fetch_one, u, focus, max_chars) for u in urls]
             else:
-                futs = [ex.submit(self.owner.fetch_one, u, focus, max_chars, post_data, headers) for u in urls]
+                futs = [ex.submit(self.fetch_one, u, focus, max_chars, post_data, headers) for u in urls]
             parts = [f.result() for f in futs]
         receipts = [_parse_fetch_receipt(part, u) for part, u in zip(parts, urls)]
         ok_count = sum(1 for r in receipts if r["ok"])
@@ -964,7 +991,7 @@ class FetchService:
         # Keep the per-page Saved:/Full length headers even when several long
         # pages are fetched together; the receipt table always stays first.
         body = ("\n\n" + ("=" * 70) + "\n\n").join(parts)
-        limit = MAX_TOOL_RESULT_CHARS * 8
+        limit = settings.max_tool_result_chars * 8
         combined = summary + "\n\n" + ("=" * 70) + "\n\n" + body
         if len(combined) > limit:
             room = max(0, limit - len(summary) - 240)
@@ -979,7 +1006,7 @@ class FetchService:
         pattern = str(args.get("pattern") or "").strip()
         max_results = min(80, max(5, int(args.get("max_results") or 40)))
         try:
-            resp = self.owner._read_response(url, timeout=WEB_LINKS_TIMEOUT_S)
+            resp = self._read_response(url, timeout=settings.web_links_timeout_s)
         except Exception as exc:
             return f"FETCH FAILED for {url}: {type(exc).__name__}: {str(exc)[:160]}"
         if resp["status"] >= 400:
@@ -1025,7 +1052,7 @@ class FetchService:
                 # Keep read timeout >=8s (connect timeout stays 3s in
                 # _read_response); a 3s read timeout drops healthy slow pages.
                 remaining = max(8.0, min(10.0, deadline - time.time()))
-                last = self.owner._read_response(page_url, timeout=remaining) or {}
+                last = self._read_response(page_url, timeout=remaining) or {}
             except Exception as exc:  # noqa: BLE001 - keep crawl alive
                 last = {
                     "status": 0, "final_url": page_url, "content_type": "", "raw": b"",
@@ -1144,7 +1171,7 @@ class FetchService:
         matched_urls: set, url_pattern: Any, discovered: set,
     ) -> str:
         try:
-            rel_dir = str(crawl_dir.relative_to(self.owner.root)).replace("\\", "/")
+            rel_dir = str(crawl_dir.relative_to(self.workspace.root)).replace("\\", "/")
         except Exception:
             rel_dir = str(crawl_dir)
         title_preview = json.dumps(titles[:10], ensure_ascii=False)
@@ -1205,7 +1232,7 @@ class FetchService:
                 return f"ERROR: crawl invalid url_pattern regex: {exc}"
         start_host = registrable_host(start)
         deadline = time.time() + 60.0
-        crawl_dir = self.owner.downloads / ("crawl_" + hashlib.sha1(start.encode("utf-8", "replace")).hexdigest()[:8])
+        crawl_dir = self.workspace.downloads / ("crawl_" + hashlib.sha1(start.encode("utf-8", "replace")).hexdigest()[:8])
         try:
             crawl_dir.mkdir(parents=True, exist_ok=True)
         except Exception as exc:
@@ -1217,7 +1244,7 @@ class FetchService:
                 log(f"crawl: 忽略 {type(exc).__name__}: {exc}")
             empty_next = json.dumps([], ensure_ascii=False)
             try:
-                rel_early = str(crawl_dir.relative_to(self.owner.root)).replace("\\", "/")
+                rel_early = str(crawl_dir.relative_to(self.workspace.root)).replace("\\", "/")
             except Exception:
                 rel_early = str(crawl_dir)
             return (

@@ -7,22 +7,21 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List
 
-from .config import (
-    ALLOW_EXTERNAL_PATHS,
-    HARNESS_INTERNAL_FILES,
-    LIST_FILES_MAX_LINES,
-    LIST_FILES_MAX_SCAN,
-    LIST_FILES_SHOW_LIMIT,
-    LIST_FILES_TIME_BUDGET,
-    MAX_TOOL_RESULT_CHARS,
-    STRICT_SANDBOX,
-)
+from .config import settings
 
 class Workspace:
     """Workspace-scoped file operations (delegated to by ToolExecutor)."""
 
     def __init__(self, owner: Any) -> None:
         self.owner = owner
+
+    @property
+    def root(self) -> Path:
+        return self.owner.root
+
+    @property
+    def downloads(self) -> Path:
+        return self.owner.root / "downloads"
 
     def _path_within_root(self, raw_path: str) -> bool:
         """Return True only when raw_path resolves inside the task workspace."""
@@ -42,8 +41,8 @@ class Workspace:
         if p.is_absolute():
             resolved = p.resolve()
             if (
-                STRICT_SANDBOX
-                and not ALLOW_EXTERNAL_PATHS
+                settings.strict_sandbox
+                and not settings.allow_external_paths
                 and resolved != self.owner.root
                 and self.owner.root not in resolved.parents
             ):
@@ -60,14 +59,14 @@ class Workspace:
             return "ERROR: path required."
         try:
             target = self._resolve_path(path)
-            if target.name in HARNESS_INTERNAL_FILES:
+            if target.name in settings.harness_internal_files:
                 return f"ERROR: not a task input: {path}"
             if not target.is_file():
                 return f"ERROR: no such file: {path}"
             if target.stat().st_size > 3_000_000:
                 return f"ERROR: file too large ({target.stat().st_size} bytes); inspect with run_python."
             text = target.read_text(encoding="utf-8", errors="replace")
-            return text[:MAX_TOOL_RESULT_CHARS * 2]
+            return text[:settings.max_tool_result_chars * 2]
         except Exception as exc:
             return f"ERROR: {type(exc).__name__}: {str(exc)[:200]}"
 
@@ -107,7 +106,7 @@ class Workspace:
         # pathologically slow on Windows for large workspaces).  Enforce a hard
         # 2s / 5000-file scan budget and show at most 200 rows.
         base_str = str(base)
-        deadline = time.monotonic() + LIST_FILES_TIME_BUDGET
+        deadline = time.monotonic() + settings.list_files_time_budget
         scanned = 0
         truncated = False
         stop = False
@@ -119,7 +118,7 @@ class Workspace:
             try:
                 with os.scandir(dirpath) as scan:
                     entries = sorted(
-                        (e for e in scan if e.is_file() and e.name not in HARNESS_INTERNAL_FILES),
+                        (e for e in scan if e.is_file() and e.name not in settings.harness_internal_files),
                         key=lambda e: e.name,
                     )
             except OSError:
@@ -134,7 +133,7 @@ class Workspace:
                     size = entry.stat().st_size
                 except OSError:
                     continue
-                if len(rows) < LIST_FILES_SHOW_LIMIT:
+                if len(rows) < settings.list_files_show_limit:
                     try:
                         rel = os.path.relpath(entry.path, base_str).replace("\\", "/")
                     except ValueError:
@@ -142,7 +141,7 @@ class Workspace:
                     rows.append(f"{rel} ({size} bytes)")
                 else:
                     truncated = True
-                if scanned >= LIST_FILES_MAX_SCAN:
+                if scanned >= settings.list_files_max_scan:
                     truncated = True
                     stop = True
                     break
@@ -150,7 +149,7 @@ class Workspace:
                 break
         if not rows and not truncated:
             return "(no files)"
-        lines = rows[:LIST_FILES_MAX_LINES]
+        lines = rows[:settings.list_files_max_lines]
         if truncated:
             lines.append(
                 f"… truncated: showing first {len(rows)} of {scanned} entries; "

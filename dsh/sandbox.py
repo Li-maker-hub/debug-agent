@@ -8,6 +8,7 @@ import os
 import queue
 import re
 import shutil
+import site
 import subprocess
 import sys
 import tempfile
@@ -17,15 +18,7 @@ import tokenize
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from .config import (
-    ALLOW_EXTERNAL_PATHS,
-    LOCAL_PY_SCAN_MAX_BYTES,
-    LOCAL_PY_SCAN_MAX_FILES,
-    MAX_TOOL_TIMEOUT_SECONDS,
-    STRICT_SANDBOX,
-    _probe_local_tool_status,
-    log,
-)
+from .config import settings, _probe_local_tool_status, log
 from .net import decode_bytes
 from .skills import SKILLS_DIR
 
@@ -275,6 +268,22 @@ def _python_dynamic_violation(code: str) -> bool:
     ))
 
 
+def _site_packages_dirs() -> List[str]:
+    """Interpreter site-packages dirs to re-add after launching a child with -S."""
+    dirs: List[str] = []
+    try:
+        for raw in site.getsitepackages():
+            try:
+                p = os.path.realpath(os.path.abspath(str(raw)))
+            except Exception:
+                continue
+            if p and os.path.isdir(p) and p not in dirs:
+                dirs.append(p)
+    except Exception:
+        pass
+    return dirs
+
+
 # Installed in every strict-sandbox run_python child before user code executes.
 # It catches imports performed indirectly through workspace .py files or
 # dynamic/obfuscated calls that AST inspection cannot see, and blocks file
@@ -300,6 +309,15 @@ if _hb_pycache:
 for _hb_dir in _hb_os.environ.get("PYTHONPATH", "").split(_hb_os.pathsep):
     if _hb_dir:
         _hb_allowed_raw.append(_hb_dir)
+# The child is started with -S so a host sitecustomize (e.g. a launcher shim
+# wrapping os.remove in pure Python and suppressing its audit event) cannot
+# disable the audit hook. Re-add interpreter site-packages explicitly.
+for _hb_site_dir in _hb_os.environ.get("HB_SANDBOX_SITE_PACKAGES", "").split(_hb_os.pathsep):
+    if not _hb_site_dir:
+        continue
+    _hb_allowed_raw.append(_hb_site_dir)
+    if _hb_site_dir not in _hb_sys.path:
+        _hb_sys.path.append(_hb_site_dir)
 _hb_allowed = tuple(sorted({
     _hb_os.path.normcase(_hb_os.path.realpath(_hb_os.path.abspath(_hb_p)))
     for _hb_p in _hb_allowed_raw if _hb_p
@@ -309,6 +327,9 @@ _hb_path_events = {
     "os.listdir": (0,),
     "os.scandir": (0,),
     "os.remove": (0,),
+    # Windows os.unlink emits the os.remove audit event; keep both aliases
+    # for cross-platform/future audit-event naming compatibility.
+    "os.unlink": (0,),
     "os.rename": (0, 1),
     "os.mkdir": (0,),
     "os.rmdir": (0,),
@@ -383,17 +404,17 @@ def _workspace_python_import_violation(root: Path) -> Optional[str]:
         for name in sorted(filenames):
             if not name.lower().endswith(".py"):
                 continue
-            if scanned >= LOCAL_PY_SCAN_MAX_FILES:
+            if scanned >= settings.local_py_scan_max_files:
                 return None
             full = os.path.join(dirpath, name)
             try:
                 if not os.path.isfile(full):
                     continue
-                if os.path.getsize(full) > LOCAL_PY_SCAN_MAX_BYTES:
+                if os.path.getsize(full) > settings.local_py_scan_max_bytes:
                     scanned += 1
                     continue
                 with open(full, "r", encoding="utf-8", errors="replace") as fh:
-                    source = fh.read(LOCAL_PY_SCAN_MAX_BYTES + 1)
+                    source = fh.read(settings.local_py_scan_max_bytes + 1)
             except OSError:
                 continue
             scanned += 1
@@ -418,6 +439,8 @@ class Sandbox:
         env = dict(os.environ)
         env["PYTHONIOENCODING"] = "utf-8"
         env["HB_SKILLS_DIR"] = str(SKILLS_DIR)
+        if settings.strict_sandbox:
+            env["HB_SANDBOX_SITE_PACKAGES"] = os.pathsep.join(_site_packages_dirs())
         helper_dirs = [str(SKILLS_DIR / "crypto_cipher"), str(SKILLS_DIR / "attachment_clues")]
         env["PYTHONPATH"] = os.pathsep.join(
             helper_dirs + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else [])
@@ -513,7 +536,7 @@ class Sandbox:
         code = str(args.get("code") or "")
         if not code.strip():
             return "ERROR: code required."
-        if STRICT_SANDBOX:
+        if settings.strict_sandbox:
             violation = _python_import_violation(code)
             if violation:
                 return (
@@ -534,7 +557,7 @@ class Sandbox:
                     f"modules: {local_violation}; remove the forbidden import or use web_search/web_fetch "
                     "for network access."
                 )
-        if STRICT_SANDBOX and not ALLOW_EXTERNAL_PATHS:
+        if settings.strict_sandbox and not settings.allow_external_paths:
             # Negative lookbehind prevents regex escapes like r'\d:\d' and URL
             # schemes like http:// (the 'p:/' substring) from being read as a
             # Windows drive path.
@@ -547,10 +570,10 @@ class Sandbox:
             timeout = int(timeout_raw if timeout_raw is not None else 30)
         except Exception:
             timeout = 30
-        timeout = max(1, min(MAX_TOOL_TIMEOUT_SECONDS, timeout))
+        timeout = max(1, min(settings.max_tool_timeout_seconds, timeout))
         env = self._python_env()
         code_file: Optional[str] = None
-        if STRICT_SANDBOX:
+        if settings.strict_sandbox:
             try:
                 fd, code_file = tempfile.mkstemp(
                     prefix=".hb_run_", suffix=".py", dir=str(self.owner.root)
@@ -567,15 +590,15 @@ class Sandbox:
                 return f"ERROR: {type(exc).__name__}: {str(exc)[:200]}"
         try:
             attempts = [timeout]
-            if not timeout_explicit and timeout < MAX_TOOL_TIMEOUT_SECONDS:
-                attempts.append(MAX_TOOL_TIMEOUT_SECONDS)
+            if not timeout_explicit and timeout < settings.max_tool_timeout_seconds:
+                attempts.append(settings.max_tool_timeout_seconds)
             rc = 1
             stdout_raw = b""
             stderr_raw = b""
             for attempt_idx, attempt_timeout in enumerate(attempts):
                 cmd = (
-                    [sys.executable, "-c", _STRICT_SANDBOX_RUNTIME_RUNNER, code_file, str(self.owner.root)]
-                    if code_file is not None else [sys.executable, "-c", code]
+                    [sys.executable, "-S", "-c", _STRICT_SANDBOX_RUNTIME_RUNNER, code_file, str(self.owner.root)]
+                    if code_file is not None else [sys.executable, "-S", "-c", code]
                 )
                 try:
                     rc, stdout_raw, stderr_raw = run_subprocess_bounded(
@@ -586,7 +609,7 @@ class Sandbox:
                     if attempt_idx == len(attempts) - 1:
                         return (
                             f"ERROR: Python execution timed out after {attempt_timeout}s "
-                            f"(max allowed timeout is {MAX_TOOL_TIMEOUT_SECONDS}s). "
+                            f"(max allowed timeout is {settings.max_tool_timeout_seconds}s). "
                             "Split heavy work into smaller chunks and persist progress to a workspace "
                             "file so the next call resumes; pass timeout explicitly only when needed "
                             "(up to 120s)."
@@ -597,7 +620,7 @@ class Sandbox:
                     )
             out = decode_bytes(stdout_raw, "utf-8")
             err = decode_bytes(stderr_raw, "utf-8")
-            if STRICT_SANDBOX and "strict sandbox runtime blocked event:" in err:
+            if settings.strict_sandbox and "strict sandbox runtime blocked event:" in err:
                 m = re.search(r"strict sandbox runtime blocked event:\s*([^\s'\"]+)", err)
                 ev = m.group(1) if m else "socket/subprocess"
                 return (
@@ -632,7 +655,7 @@ class Sandbox:
         timeout_explicit = timeout_raw not in (None, "")
         try:
             _cmd_timeout = max(
-                1, min(MAX_TOOL_TIMEOUT_SECONDS,
+                1, min(settings.max_tool_timeout_seconds,
                        int(timeout_raw if timeout_raw is not None else 30))
             )
         except Exception:
@@ -649,7 +672,7 @@ class Sandbox:
                 f"(startup probe: {_probe_local_tool_status()}). Use run_python with the stdlib "
                 "to implement the computation instead of compiling C/C++/Java."
             )
-        if STRICT_SANDBOX:
+        if settings.strict_sandbox:
             if re.search(r"(?:^|[\\/\s'\"])\.\.(?:[\\/]|$)", cmd) or re.search(r"[&|<>;]", cmd):
                 return (
                     "ERROR: strict sandbox blocks unsafe shell metacharacters or parent-directory paths. "
@@ -664,7 +687,7 @@ class Sandbox:
                 cmd, re.I,
             ):
                 return "ERROR: strict sandbox blocks destructive/system/network commands."
-        if STRICT_SANDBOX and not ALLOW_EXTERNAL_PATHS:
+        if settings.strict_sandbox and not settings.allow_external_paths:
             for match in re.finditer(r"(?<![\\/A-Za-z0-9])([A-Za-z]:[\\/][^\s'\"<>|&;]+)", cmd):
                 if not self.owner._path_within_root(match.group(1)):
                     return "ERROR: strict sandbox blocks external absolute paths in commands."
@@ -672,8 +695,8 @@ class Sandbox:
         try:
             env = self._python_env()
             attempts = [timeout]
-            if not timeout_explicit and timeout < MAX_TOOL_TIMEOUT_SECONDS:
-                attempts.append(MAX_TOOL_TIMEOUT_SECONDS)
+            if not timeout_explicit and timeout < settings.max_tool_timeout_seconds:
+                attempts.append(settings.max_tool_timeout_seconds)
             rc = 1
             stdout_raw = b""
             stderr_raw = b""
@@ -687,7 +710,7 @@ class Sandbox:
                     if attempt_idx == len(attempts) - 1:
                         return (
                             f"ERROR: command timed out after {attempt_timeout}s "
-                            f"(max allowed timeout is {MAX_TOOL_TIMEOUT_SECONDS}s). "
+                            f"(max allowed timeout is {settings.max_tool_timeout_seconds}s). "
                             "Split the work into smaller chunks and persist progress to a workspace "
                             "file so the next command resumes; pass timeout explicitly only when "
                             "needed (up to 120s)."

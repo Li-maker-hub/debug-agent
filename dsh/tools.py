@@ -7,11 +7,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List
 
-import requests
-
 from .agent_contract import classify_tool_result
 
-from .fetching import FetchService
+from .fetching import FetchDownloader, FetchNetPolicy, FetchProviders, FetchService
 from .sandbox import Sandbox
 from .skills import SKILL_REGISTRY
 from .textutil import _extract_urls_from_text, _url_seen_key
@@ -48,23 +46,40 @@ class ToolExecutor:
     def __init__(self, root: Path) -> None:
         self.root = root.resolve()
         self.downloads = self.root / "downloads"
-        self.search_cache: Dict[str, str] = {}
-        self.fetch_cache: Dict[Any, str] = {}
-        # One persistent HTTP session keeps cookies across web_fetch calls.
-        self.session = requests.Session()
-        self.written_files: List[str] = []
-        self.dead_hosts: Dict[str, float] = {}
-        self._seen_short_pages: Dict[str, str] = {}
-        self._host_failure_counts: Dict[str, int] = {}
-        # URLs that appeared verbatim in earlier tool results; batch web_fetch
-        # flags URLs outside this set as likely memory-invented.
-        self.seen_urls: set = set()
-        self.mirror_timeout_until = 0.0
-        self.provider_health: Dict[str, Dict[str, Any]] = {}
-        self.provider_cooldown_seconds = 90.0
-        self.fetch = FetchService(self)
         self.workspace = Workspace(self)
+        self.providers = FetchProviders()
+        self.net_policy = FetchNetPolicy()
+        self.downloader = FetchDownloader(self.root, self.downloads)
+        # Backward-compatible attribute aliases point at the injected services.
+        self.search_cache: Dict[str, str] = self.providers.search_cache
+        self.provider_health: Dict[str, Dict[str, Any]] = self.providers.health
+        self.fetch_cache: Dict[Any, str] = self.net_policy.fetch_cache
+        self.dead_hosts: Dict[str, float] = self.net_policy.dead_hosts
+        self._seen_short_pages: Dict[str, str] = self.net_policy.seen_short_pages
+        self._host_failure_counts: Dict[str, int] = self.net_policy.host_failure_counts
+        self.seen_urls: set = self.net_policy.seen_urls
+        self.session = self.downloader.session
+        self.written_files: List[str] = []
+        self.fetch = FetchService(
+            self.workspace, self.providers, self.net_policy, self.downloader,
+        )
         self.sandbox = Sandbox(self)
+
+    @property
+    def provider_cooldown_seconds(self) -> float:
+        return self.providers.cooldown_seconds
+
+    @provider_cooldown_seconds.setter
+    def provider_cooldown_seconds(self, value: float) -> None:
+        self.providers.cooldown_seconds = float(value)
+
+    @property
+    def mirror_timeout_until(self) -> float:
+        return self.net_policy.mirror_timeout_until
+
+    @mirror_timeout_until.setter
+    def mirror_timeout_until(self, value: float) -> None:
+        self.net_policy.mirror_timeout_until = float(value)
 
     def observe_tool_result(self, text: str) -> None:
         for line in str(text or "").splitlines():

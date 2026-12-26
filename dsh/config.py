@@ -1,4 +1,4 @@
-"""Runtime constants, environment flags and diagnostics logging."""
+"""Runtime settings singleton, environment flags and diagnostics logging."""
 
 from __future__ import annotations
 
@@ -7,105 +7,121 @@ import re
 import shutil
 import sys
 import time
+from dataclasses import dataclass, field
+from typing import Dict, Set
 
-# ---------------------------------------------------------------------------
-# Constants / logging
-# ---------------------------------------------------------------------------
-TRACE_NAME = "agent_trace.jsonl"
-HARNESS_INTERNAL_FILES = {TRACE_NAME, "decision_trace.jsonl", "summary.json"}
-DECISION_LOG_NAME = "decision_trace.jsonl"
-HB_OPEN = "<hb_result>"
-HB_CLOSE = "</hb_result>"
-MAX_ROUNDS = int(os.environ.get("HB_MAX_ROUNDS", "16"))
-MAX_WEB_ROUNDS = int(os.environ.get("HB_MAX_WEB_ROUNDS", "16"))
-# Medium tasks get 14 rounds (web_research/multi_site routes get 16); evidence
-# driven cap extension adds 6 rounds at a time.  Keep a generous absolute loop
-# bound so the loop can still run one wrap-up step after a cap extension.
-ABSOLUTE_MAX_ROUNDS = MAX_ROUNDS + 12
-MAX_TOOL_TIMEOUT_SECONDS = 120
-LIST_FILES_MAX_LINES = 300
-LIST_FILES_SHOW_LIMIT = 200
-LIST_FILES_MAX_SCAN = 5000
-LIST_FILES_TIME_BUDGET = 2.0
-LOCAL_PY_SCAN_MAX_FILES = 50
-LOCAL_PY_SCAN_MAX_BYTES = 200_000
-MAX_TOOL_RESULT_CHARS = 7000
-MAX_FETCH_CHARS = 9000
-MAX_SEARCH_QUERIES = 4
-FINALIZER_MAX_TOKENS = 8192
-FINALIZER_LENGTH_RETRY_MAX_TOKENS = 16384
-SOFT_DEADLINE_SECONDS = float(os.environ.get("HB_SOFT_DEADLINE", "125"))
-HARD_DEADLINE_SECONDS = float(os.environ.get("HB_HARD_DEADLINE", "166"))
-STRICT_SANDBOX = (os.environ.get("HB_STRICT_SANDBOX", "1").strip().lower() not in ("0", "false", "no", "off"))
-ALLOW_EXTERNAL_PATHS = (os.environ.get("HB_ALLOW_EXTERNAL_PATHS", "0").strip().lower() in ("1", "true", "yes"))
 
-# ---------------------------------------------------------------------------
-# Decision scoring constants (unitless 0..1 scores / probabilities)
-# ---------------------------------------------------------------------------
-COMPLEXITY_BASE = 0.15  # baseline task-complexity score
-COMPLEXITY_LENGTH_DIVISOR_CHARS = 4000.0  # prompt chars that yield the max length bonus
-COMPLEXITY_LENGTH_BONUS_MAX = 0.35  # cap on the prompt-length bonus
-COMPLEXITY_KEYWORD_BONUS = 0.15  # multi-step / table / code keyword bonus
-COMPLEXITY_LONG_TEXT_BONUS = 0.15  # long-prompt bonus
-COMPLEXITY_HARD_AT = 0.62  # score >= this -> hard label
-COMPLEXITY_MEDIUM_AT = 0.35  # score >= this -> medium label
-MEDIUM_MAX_ROUNDS = 14  # default round cap for medium tasks
-MEDIUM_MAX_WEB_ROUNDS = 14  # web-only round cap for medium tasks
-SIMPLE_MAX_ROUNDS = 9  # default round cap for simple tasks
-SIMPLE_MAX_WEB_ROUNDS = 8  # web-only round cap for simple tasks
-HARD_MAX_PLAYBOOKS = 3  # playbook slots logged for hard tasks
-MEDIUM_MAX_PLAYBOOKS = 3  # playbook slots logged for medium tasks
-SIMPLE_MAX_PLAYBOOKS = 2  # playbook slots logged for simple tasks
-WEB_ROUTE_MAX_ROUNDS = 16  # round cap for web_research/multi_site routes
-ROUND_CAP_EXTENSION = 6  # rounds added once when the last 2 steps had fresh evidence
+def _env_bool(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
 
-TOOL_USEFULNESS_BASE = 0.55  # usefulness for a non-empty tool output before evidence units
-TOOL_USEFULNESS_PER_EVIDENCE = 0.15  # added per structured evidence unit
-TOOL_USEFULNESS_MIN_CHARS = 20  # min output length for above-low usefulness, chars
-TOOL_USEFULNESS_LOW = 0.2  # usefulness for successful but very short output
-ACTION_CONFIDENCE_SWITCH = 0.8  # recorded confidence when switching strategy
-ACTION_CONFIDENCE_DEFAULT = 0.65  # recorded confidence for other actions
 
-# Answer validation thresholds/probabilities (unitless 0..1).
-ANSWER_OVERLAP_MIN = 0.15  # min answer/evidence token overlap to count as supported
-ANSWER_PROB_OK = 0.95  # probability when validation passes
-ANSWER_PROB_REJECTED = 0.15  # probability when validation fails
-ANSWER_PROB_MULTI_FIELD_PARTIAL = 0.55  # probability for ok answers with multi_field_incomplete
-ANSWER_PROB_HONEST_UNCERTAIN_CAP = 0.7  # probability cap for honest "cannot determine"
+@dataclass
+class Settings:
+    """All runtime constants and tunables, mutable for tests via attributes."""
 
-# ---------------------------------------------------------------------------
-# Network / timeout constants (seconds unless noted)
-# ---------------------------------------------------------------------------
-SEARCH_TIMEOUT_S = 11.5  # primary search wall-clock budget for non-CJK queries
-SEARCH_TIMEOUT_CJK_S = 10.5  # primary search wall-clock budget for CJK queries
-SEARCH_FALLBACK_TIMEOUT_S = 5.2  # concurrent fallback-provider budget
-READER_CONNECT_TIMEOUT_S = 2.5  # reader-proxy connect timeout
-READER_TIMEOUT_S = 7.0  # reader-proxy read timeout
-MIRROR_COOLDOWN_S = 180  # archive/mirror timeout cooldown
-DEAD_HOST_COOLDOWN_S = 180  # blocked/failed host cooldown
-FETCH_RETRY_BACKOFF_S = 0.35  # sleep before the single transient fetch retry
-REDIRECT_FOLLOW_TIMEOUT_S = 12.0  # client-side redirect follow request timeout
-WEB_LINKS_TIMEOUT_S = 10.0  # web_links page fetch timeout
+    # File names / output envelope
+    trace_name: str = "agent_trace.jsonl"
+    harness_internal_files: Set[str] = field(
+        default_factory=lambda: {"agent_trace.jsonl", "decision_trace.jsonl", "summary.json"}
+    )
+    hb_open: str = "<hb_result>"
+    hb_close: str = "</hb_result>"
 
-# Truncation / preview widths (characters).
-TOOL_ARCHIVE_PREVIEW_CHARS = 180  # chars of tool-output head kept in archived placeholder
-MEMORY_SNIPPET_CHARS = 180  # chars for memory line/arg/source snippets
-PROVIDER_TITLE_CHARS = 180  # max chars for provider result titles
+    # Round / tool budgets
+    max_rounds: int = field(default_factory=lambda: int(os.environ.get("HB_MAX_ROUNDS", "16")))
+    max_web_rounds: int = field(default_factory=lambda: int(os.environ.get("HB_MAX_WEB_ROUNDS", "16")))
+    absolute_max_rounds: int = field(init=False)
+    max_tool_timeout_seconds: int = 120
+    list_files_max_lines: int = 300
+    list_files_show_limit: int = 200
+    list_files_max_scan: int = 5000
+    list_files_time_budget: float = 2.0
+    local_py_scan_max_files: int = 50
+    local_py_scan_max_bytes: int = 200_000
+    max_tool_result_chars: int = 7000
+    max_fetch_chars: int = 9000
+    max_search_queries: int = 4
+    finalizer_max_tokens: int = 8192
+    finalizer_length_retry_max_tokens: int = 16384
 
-STARTED = time.time()
-_DEBUG_STATE = {"key": ""}
+    # Deadlines / sandbox flags
+    soft_deadline_seconds: float = field(
+        default_factory=lambda: float(os.environ.get("HB_SOFT_DEADLINE", "125"))
+    )
+    hard_deadline_seconds: float = field(
+        default_factory=lambda: float(os.environ.get("HB_HARD_DEADLINE", "166"))
+    )
+    strict_sandbox: bool = field(
+        default_factory=lambda: _env_bool("HB_STRICT_SANDBOX", True)
+    )
+    allow_external_paths: bool = field(
+        default_factory=lambda: _env_bool("HB_ALLOW_EXTERNAL_PATHS", False)
+    )
+
+    # Task budget scoring: score_task() only selects real runtime budgets.
+    complexity_base: float = 0.15
+    complexity_length_divisor_chars: float = 4000.0
+    complexity_length_bonus_max: float = 0.35
+    complexity_keyword_bonus: float = 0.15
+    complexity_long_text_bonus: float = 0.15
+    complexity_hard_at: float = 0.62
+    complexity_medium_at: float = 0.35
+    medium_max_rounds: int = 14
+    medium_max_web_rounds: int = 14
+    simple_max_rounds: int = 9
+    simple_max_web_rounds: int = 8
+    hard_max_playbooks: int = 3
+    medium_max_playbooks: int = 3
+    simple_max_playbooks: int = 2
+    web_route_max_rounds: int = 16
+    round_cap_extension: int = 6
+
+    # Answer validation diagnostics (never reject on lexical overlap)
+    answer_overlap_min: float = 0.15
+
+    # Network / timeout constants (seconds unless noted)
+    search_timeout_s: float = 11.5
+    search_timeout_cjk_s: float = 10.5
+    search_fallback_timeout_s: float = 5.2
+    reader_connect_timeout_s: float = 2.5
+    reader_timeout_s: float = 7.0
+    mirror_cooldown_s: float = 180
+    dead_host_cooldown_s: float = 180
+    fetch_retry_backoff_s: float = 0.35
+    redirect_follow_timeout_s: float = 12.0
+    web_links_timeout_s: float = 10.0
+
+    # Truncation / preview widths (characters)
+    tool_archive_preview_chars: int = 180
+    memory_snippet_chars: int = 180
+    provider_title_chars: int = 180
+
+    started: float = field(default_factory=time.time)
+    debug_key: str = ""
+    tool_probe: str = ""
+
+    def __post_init__(self) -> None:
+        self.absolute_max_rounds = self.max_rounds + 12
+
+
+settings = Settings()
+
+# Backward-compatible private debug state accessor used by main().
+_DEBUG_STATE: Dict[str, str] = {}
 
 
 def _probe_local_tool_status() -> str:
     """One-line list of compilers actually present on PATH (cached per process)."""
-    cached = _DEBUG_STATE.get("tool_probe")
-    if isinstance(cached, str) and cached:
-        return cached
+    if settings.tool_probe:
+        return settings.tool_probe
     parts = ["python=available"]
     for name in ("gcc", "g++", "clang", "clang++", "cl", "javac"):
         parts.append(f"{name}={'yes' if shutil.which(name) else 'no'}")
     line = ", ".join(parts)
-    _DEBUG_STATE["tool_probe"] = line
+    settings.tool_probe = line
     return line
 
 
@@ -135,11 +151,12 @@ def redact_sensitive(text: str, key: str = "") -> str:
 def log(msg: str) -> None:
     """Best-effort diagnostics on stderr; never include credentials."""
     try:
-        text = redact_sensitive(str(msg), _DEBUG_STATE.get("key") or "")
-        print(f"[agent {time.time() - STARTED:6.1f}s] {text}", file=sys.stderr, flush=True)
+        key = settings.debug_key or _DEBUG_STATE.get("key") or ""
+        text = redact_sensitive(str(msg), key)
+        print(f"[agent {time.time() - settings.started:6.1f}s] {text}", file=sys.stderr, flush=True)
         log_path = os.environ.get("HB_AGENT_LOG")
         if log_path:
             with open(log_path, "a", encoding="utf-8") as fh:
-                fh.write(f"{time.time():.3f} [{time.time() - STARTED:6.1f}s] {text}\n")
+                fh.write(f"{time.time():.3f} [{time.time() - settings.started:6.1f}s] {text}\n")
     except Exception:
         pass  # ignore: log 自身兜底，避免记录日志时递归报错

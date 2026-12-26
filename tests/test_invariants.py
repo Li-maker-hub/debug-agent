@@ -20,41 +20,43 @@ if str(AGENT_DIR) not in sys.path:
     sys.path.insert(0, str(AGENT_DIR))
 
 import agent  # noqa: E402
+from dsh import loop as dsh_loop, model as dsh_model, skills as dsh_skills  # noqa: E402
+from dsh.trace import TraceWriter  # noqa: E402
 
 
 class ParseArgsInvariantTests(unittest.TestCase):
     def test_space_separated_prompt_form(self):
         self.assertEqual(
-            agent.parse_args(["--baseurl", "http://x", "--key", "k", "prompt", "hi"]),
+            dsh_model.parse_args(["--baseurl", "http://x", "--key", "k", "prompt", "hi"]),
             ("http://x", "k", "hi"),
         )
 
     def test_equals_form(self):
         self.assertEqual(
-            agent.parse_args(["--baseurl=http://x", "--key=k", "--prompt=hi"]),
+            dsh_model.parse_args(["--baseurl=http://x", "--key=k", "--prompt=hi"]),
             ("http://x", "k", "hi"),
         )
 
     def test_trailing_bare_prompt_form(self):
         self.assertEqual(
-            agent.parse_args(["--baseurl", "http://x", "--key", "k", "hi"]),
+            dsh_model.parse_args(["--baseurl", "http://x", "--key", "k", "hi"]),
             ("http://x", "k", "hi"),
         )
 
     def test_env_prompt_form(self):
         with mock.patch.dict(os.environ, {"HB_PROMPT": "hi"}, clear=False):
             self.assertEqual(
-                agent.parse_args(["--baseurl", "http://x", "--key", "k"]),
+                dsh_model.parse_args(["--baseurl", "http://x", "--key", "k"]),
                 ("http://x", "k", "hi"),
             )
 
     def test_alias_flags_form(self):
         self.assertEqual(
-            agent.parse_args(["--base-url=y", "--key", "k", "--task", "hello world"]),
+            dsh_model.parse_args(["--base-url=y", "--key", "k", "--task", "hello world"]),
             ("y", "k", "hello world"),
         )
         self.assertEqual(
-            agent.parse_args(["--baseurl=z", "--key=k", "--input=hello"]),
+            dsh_model.parse_args(["--baseurl=z", "--key=k", "--input=hello"]),
             ("z", "k", "hello"),
         )
 
@@ -85,7 +87,7 @@ class StdoutEnvelopeInvariantTests(unittest.TestCase):
                 sys, "argv",
                 ["agent.py", "--baseurl", "http://unused", "--key", "k", "prompt", "hi"],
             ), mock.patch.object(
-                agent, "run_agent",
+                dsh_loop, "run_agent",
                 return_value=("42", [{"path": "result.txt"}], trace_path, gate),
             ), mock.patch.object(sys, "stdout", out), mock.patch.object(sys, "stderr", err):
                 rc = agent.main()
@@ -110,7 +112,7 @@ class StdoutEnvelopeInvariantTests(unittest.TestCase):
                 with mock.patch.object(
                     sys, "argv",
                     ["agent.py", "--baseurl", "http://unused", "--key", "k", "prompt", "hi"],
-                ), mock.patch.object(agent, "run_agent", side_effect=RuntimeError("boom")), \
+                ), mock.patch.object(dsh_loop, "run_agent", side_effect=RuntimeError("boom")), \
                         mock.patch.object(sys, "stdout", out), mock.patch.object(sys, "stderr", err):
                     rc = agent.main()
                 trace_file = Path(td) / "agent_trace.jsonl"
@@ -133,7 +135,7 @@ class TraceWriterInvariantTests(unittest.TestCase):
     def test_trace_fields_are_monotonic_and_end_time_not_before_time(self):
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "agent_trace.jsonl"
-            tw = agent.TraceWriter(path)
+            tw = TraceWriter(path)
             tw.add("user", content="hi")
             tw.add("assistant", content="working", end_time=1)
             time.sleep(0.005)
@@ -155,7 +157,7 @@ class TraceWriterInvariantTests(unittest.TestCase):
 
 class LoadSkillsInvariantTests(unittest.TestCase):
     def test_builtin_registry_shape_and_playbook_text(self):
-        registry = agent.load_skills()
+        registry = dsh_skills.load_skills()
         self.assertIsInstance(registry, dict)
         self.assertEqual(set(registry.keys()), {"playbooks", "providers"})
         self.assertIsInstance(registry["playbooks"], dict)
@@ -190,12 +192,12 @@ class LoadSkillsInvariantTests(unittest.TestCase):
                 "description": "sample",
                 "prompt": "playbook.md",
             }), encoding="utf-8")
-            with mock.patch.object(agent, "SKILLS_DIR", root), \
+            with mock.patch.object(dsh_skills, "SKILLS_DIR", root), \
                     mock.patch.dict(os.environ, {
                         "HB_PROVIDER_ALLOWLIST": "",
                         "HB_ALLOW_UNTRUSTED_PROVIDER_PLUGINS": "0",
                     }, clear=False):
-                registry = agent.load_skills()
+                registry = dsh_skills.load_skills()
         self.assertIn("good_playbook", registry["playbooks"])
         self.assertEqual(registry["playbooks"]["good_playbook"].get("text"), "Do the thing.")
         self.assertNotIn("bad_provider", registry["providers"])

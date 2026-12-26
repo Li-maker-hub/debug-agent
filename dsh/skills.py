@@ -117,22 +117,18 @@ def _has_visual_attachment(prompt: str) -> bool:
     )
 
 
-def skills_prompt_block(prompt: str, chosen: Optional[List[str]] = None) -> str:
-    """Return a compact on-demand skill index plus any explicitly chosen text.
+def skills_prompt_block(prompt: str = "", chosen: Optional[List[str]] = None) -> str:
+    """Return only the compact one-line-per-skill index.
 
-    Under the on-demand routing design the model sees one line per skill and
-    calls ``use_skill(name)`` to expand the full playbook only when relevant;
-    no lexical score is used to inject large playbooks by default.
+    ``prompt`` and ``chosen`` are accepted for call-site compatibility but are
+    intentionally ignored: there is no lexical coverage scoring and no
+    automatic playbook injection.  Routing is entirely the model's choice via
+    ``use_skill(name)``.
     """
+    del prompt, chosen
     playbooks = SKILL_REGISTRY["playbooks"]
     if not playbooks:
         return ""
-    parts: List[str] = []
-    if chosen:
-        parts.append("## Explicitly loaded skill playbooks")
-        for name in chosen:
-            if name in playbooks:
-                parts.append(f"### Skill: {name}\n{playbooks[name].get('text', '').strip()}")
     lines = [
         "## Skill index (load a full playbook on demand with use_skill(name))",
         "Only call use_skill for the skill whose one-line description matches the task (or when the tool phase changes).",
@@ -142,5 +138,4 @@ def skills_prompt_block(prompt: str, chosen: Optional[List[str]] = None) -> str:
         when = " ".join(str(m.get("when_to_use") or "").split())
         one_line = desc + (f" When to use: {when}" if when else "")
         lines.append(f"- {n}: {one_line[:220]}")
-    parts.append("\n".join(lines))
-    return "\n\n".join(parts)
+    return "\n".join(lines)

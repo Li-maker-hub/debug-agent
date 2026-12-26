@@ -1,0 +1,53 @@
+{
+  "id": "trace_13_h13_reasoning",
+  "prompt": "一件商品原价 240 元，先打八折，再减 20 元，最终价格是多少元？只输出数字，不要解释。",
+  "files": {},
+  "responses": [
+    {
+      "content": "",
+      "tool_calls": [
+        {
+          "id": "call_trace_1",
+          "type": "function",
+          "function": {
+            "name": "run_python",
+            "arguments": "{\"code\": \"print(240*0.8-20)\"}"
+          }
+        }
+      ],
+      "usage": {
+        "prompt_tokens": 9,
+        "completion_tokens": 9,
+        "total_tokens": 18
+      }
+    },
+    {
+      "content": "172",
+      "usage": {
+        "prompt_tokens": 6,
+        "completion_tokens": 6,
+        "total_tokens": 12
+      }
+    },
+    {
+      "content": "{\"answer\": \"172\", \"evidence_ids\": [], \"unsupported_fields\": []}",
+      "usage": {
+        "prompt_tokens": 13,
+        "completion_tokens": 13,
+        "total_tokens": 26
+      }
+    }
+  ],
+  "expect": {
+    "answer": "172",
+    "grader": "exact"
+  },
+  "meta": {
+    "source": "desensitized-real-trace",
+    "origin": "heldout_runs/starter_v1/round_13_h13_reasoning",
+    "frozen_model_outputs": true,
+    "sanitized": true,
+    "token_usage": "estimated_from_char_length",
+    "contract_turn": "skipped_by_default_fallback"
+  }
+}

@@ -138,6 +138,10 @@ def run_case(case: Dict[str, Any], case_dir: Path) -> Dict[str, Any]:
         "checks": {},
         "model_calls": 0,
         "models_calls": 0,
+        "contract_calls": 0,
+        "rounds": 0,
+        "tokens": 0,
+        "expected": {},
         "exit_code": None,
         "detail": "",
     }
@@ -195,7 +199,12 @@ def run_case(case: Dict[str, Any], case_dir: Path) -> Dict[str, Any]:
             finally:
                 result["model_calls"] = server.chat_requests
                 result["models_calls"] = server.models_requests
+                result["contract_calls"] = server.contract_calls
+                # Model contract turns are counted separately from research rounds.
+                result["rounds"] = max(0, server.chat_requests - server.contract_calls)
+                result["tokens"] = server.total_tokens
                 server.stop()
+            result["expected"] = dict(expect)
 
             checks: Dict[str, Any] = {}
             problems: List[str] = []

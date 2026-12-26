@@ -10,15 +10,9 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import asdict, dataclass
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from .config import (
-    ANSWER_OVERLAP_MIN,
-    ANSWER_PROB_HONEST_UNCERTAIN_CAP,
-    ANSWER_PROB_MULTI_FIELD_PARTIAL,
-    ANSWER_PROB_OK,
-    ANSWER_PROB_REJECTED,
-)
+from .config import settings
 
 
 @dataclass
@@ -346,6 +340,46 @@ def derive_output_contract(prompt: str) -> OutputContract:
     )
 
 
+def contract_needs_model(
+    prompt: str,
+    contract: Optional[OutputContract] = None,
+) -> Tuple[bool, List[str]]:
+    """Return whether the fallback contract is ambiguous enough to ask the model.
+
+    Most tasks are unambiguous after the deterministic contract derivation, so
+    they must not spend a model round-trip before research starts.  Only
+    explicit format/multi-field ambiguity signals or conflicting fallback
+    fields trigger the short CONTRACT_PROMPT turn.
+    """
+    p = str(prompt or "")
+    c = contract or derive_output_contract(p)
+    instruction_text = _strip_urls_and_code(p)
+    signals: List[str] = []
+
+    if re.search(r"\bjson\b|json\s*(?:格式|对象|数组|输出)", instruction_text, re.I):
+        signals.append("json_format")
+    if re.search(r"分别|各自|依次", instruction_text):
+        signals.append("multi_field_distribution")
+    if re.search(r"格式|format|模板|template|形如|按.{0,12}样式", instruction_text, re.I):
+        signals.append("format_template")
+    # A bare "只输出/仅输出" without a clear numeric-only shorthand can ask for
+    # an arbitrary textual/structured shape; let the model clarify that case.
+    if re.search(r"(?:只|仅)\s*(?:输出|给出|回复)", instruction_text) and not c.numeric_only:
+        signals.append("only_output_ambiguous")
+
+    if c.numeric_only and (c.json_only or c.multi_field):
+        signals.append("mode_conflict_numeric")
+    if c.json_only and c.mode != "json":
+        signals.append("mode_conflict_json")
+    if c.mode == "json" and c.numeric_only:
+        signals.append("mode_conflict_json_numeric")
+    if c.mode == "code" and c.explicit_concise and c.allow_explanation:
+        signals.append("mode_conflict_code_explanation")
+
+    signals = list(dict.fromkeys(signals))
+    return bool(signals), signals
+
+
 def split_requested_fields(prompt: str) -> List[str]:
     """Split a task into short requested clauses/fields for a final checklist."""
     p = str(prompt or "").strip()
@@ -429,6 +463,10 @@ def contract_instruction(contract: OutputContract) -> str:
         lines.append(
             "- The question asks for a minimal output (只输出/仅输出/只返回): return ONLY the bare value, "
             "with no label, document number, citation or prefix (e.g. no '名称：' or 'RFC 9111:')."
+        )
+    if contract.explicit_concise:
+        lines.append(
+            "- If the question provides an example or template output format, reproduce its exact shape and separators."
         )
     lines.append(
         "- Preserve exact entity names, values, units and code from the evidence; never invent aliases, "
@@ -592,8 +630,190 @@ def _is_short_categorical_answer(text: str) -> bool:
 
 
 def evidence_supports_uncertainty(evidence_text: str) -> bool:
-    """True when collected evidence itself states a fact is undisclosed/unavailable."""
+    """Diagnostic only: True when evidence itself mentions undisclosed/unavailable.
+
+    Kept as a telemetry/diagnostic signal; callers must not use this lexical
+    check to reject or accept an answer.
+    """
     return bool(_UNSUPPORTED_ABSTAIN_RE.search(str(evidence_text or "")))
+
+
+FINALIZER_REQUIRED_KEYS = ("answer", "evidence_ids", "unsupported_fields")
+
+MODEL_CONTRACT_KEYS = ("mode", "numeric_only", "multi_field", "target_unit")
+MODEL_CONTRACT_MODES = ("concise", "structured", "code", "json")
+
+
+def validate_model_contract_payload(payload: Any) -> List[str]:
+    """Validate the model's four-field output-contract JSON object."""
+    if not isinstance(payload, dict):
+        return ["contract_not_object"]
+    errors: List[str] = []
+    missing = [k for k in MODEL_CONTRACT_KEYS if k not in payload]
+    if missing:
+        errors.append("contract_missing_keys")
+    extra = [k for k in payload if k not in MODEL_CONTRACT_KEYS]
+    if extra:
+        errors.append("contract_unknown_keys")
+    if payload.get("mode") not in MODEL_CONTRACT_MODES:
+        errors.append("contract_invalid_mode")
+    if not isinstance(payload.get("numeric_only"), bool):
+        errors.append("contract_invalid_numeric_only")
+    if not isinstance(payload.get("multi_field"), bool):
+        errors.append("contract_invalid_multi_field")
+    target_unit = payload.get("target_unit")
+    if target_unit is not None and not isinstance(target_unit, str):
+        errors.append("contract_invalid_target_unit")
+    return errors
+
+
+def contract_from_model_payload(payload: Dict[str, Any], prompt: str) -> OutputContract:
+    """Build an OutputContract from a validated model payload."""
+    base = derive_output_contract(prompt)
+    mode = str(payload["mode"])
+    target_unit = payload.get("target_unit")
+    return OutputContract(
+        language=base.language,
+        mode=mode,
+        allow_explanation=(True if mode == "structured" else base.allow_explanation if mode == "code" else False),
+        numeric_only=bool(payload["numeric_only"]),
+        json_only=(mode == "json"),
+        bare_field=base.bare_field,
+        wants_source=base.wants_source,
+        target_unit="" if target_unit is None else str(target_unit),
+        multi_field=bool(payload["multi_field"]),
+        explicit_concise=base.explicit_concise if mode == "concise" else False,
+    )
+
+
+def parse_model_contract_response(raw: str, prompt: str) -> Tuple[Optional[OutputContract], List[str]]:
+    """Parse/validate the contract-turn response; None means fallback is needed."""
+    text = str(raw or "").strip()
+    if not text:
+        return None, ["contract_empty_response"]
+    candidate = _strip_json_fence(text)
+    try:
+        payload = json.loads(candidate)
+    except Exception:
+        return None, ["contract_invalid_json"]
+    errors = validate_model_contract_payload(payload)
+    if errors:
+        return None, errors
+    return contract_from_model_payload(payload, prompt), []
+
+
+def _strip_json_fence(text: str) -> str:
+    t = str(text or "").strip()
+    match = re.fullmatch(r"```(?:json)?\s*\n?(.*?)\n?```", t, re.S | re.I)
+    return match.group(1).strip() if match else t
+
+
+def parse_finalizer_output(raw: str) -> Dict[str, Any]:
+    """Parse the structured finalizer envelope.
+
+    Recognized envelope: a JSON object containing all/any of
+    ``answer``/``evidence_ids``/``unsupported_fields`` (the latter two, or the
+    exact key set, mark it as an envelope).  A plain JSON object with only an
+    ``answer`` key is treated as a legacy answer (for JSON-only tasks), and
+    plain non-JSON text remains a legacy answer for backward compatibility.
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return {
+            "structured": False, "answer": "", "evidence_ids": [],
+            "unsupported_fields": [], "schema_errors": [],
+        }
+    candidate = _strip_json_fence(text)
+    parsed: Any = None
+    try:
+        parsed = json.loads(candidate)
+    except Exception:
+        parsed = None
+    looks_like_envelope = (
+        (isinstance(parsed, dict) and (
+            "evidence_ids" in parsed
+            or "unsupported_fields" in parsed
+            or set(parsed.keys()) == set(FINALIZER_REQUIRED_KEYS)
+        ))
+        or (
+            parsed is None
+            and candidate.lstrip().startswith("{")
+            and (
+                '"evidence_ids"' in candidate
+                or '"unsupported_fields"' in candidate
+            )
+        )
+    )
+    if not looks_like_envelope:
+        return {
+            "structured": False, "answer": text, "evidence_ids": [],
+            "unsupported_fields": [], "schema_errors": [],
+        }
+    errors: List[str] = []
+    if not isinstance(parsed, dict):
+        errors.append("finalizer_invalid_json")
+        return {
+            "structured": True, "answer": "", "evidence_ids": [],
+            "unsupported_fields": [], "schema_errors": errors,
+        }
+    for key in FINALIZER_REQUIRED_KEYS:
+        if key not in parsed:
+            errors.append("finalizer_schema_missing_keys")
+            break
+    answer_val = parsed.get("answer")
+    if not isinstance(answer_val, str):
+        errors.append("finalizer_answer_not_string")
+    evidence_ids = parsed.get("evidence_ids")
+    if "evidence_ids" in parsed and (
+        not isinstance(evidence_ids, list)
+        or any(not isinstance(item, str) for item in evidence_ids)
+    ):
+        errors.append("finalizer_evidence_ids_type")
+    unsupported = parsed.get("unsupported_fields")
+    if "unsupported_fields" in parsed and (
+        not isinstance(unsupported, list)
+        or any(not isinstance(item, str) for item in unsupported)
+    ):
+        errors.append("finalizer_unsupported_fields_type")
+    return {
+        "structured": True,
+        "answer": answer_val if isinstance(answer_val, str) else "",
+        "evidence_ids": evidence_ids if isinstance(evidence_ids, list) else [],
+        "unsupported_fields": unsupported if isinstance(unsupported, list) else [],
+        "schema_errors": list(dict.fromkeys(errors)),
+    }
+
+
+def validate_finalizer_payload(
+    payload: Optional[Dict[str, Any]],
+    valid_evidence_ids: Sequence[str],
+) -> List[str]:
+    """Deterministic checks for a structured finalizer payload.
+
+    Only checkable facts are validated: JSON schema/types, non-empty answer,
+    and evidence IDs must exist in the current working-memory evidence report.
+    Legacy plain-text answers are not envelopes and return no schema errors.
+    """
+    if not payload or not payload.get("structured"):
+        return []
+    errors = list(payload.get("schema_errors") or [])
+    answer_val = payload.get("answer")
+    if not isinstance(answer_val, str):
+        errors.append("finalizer_answer_not_string")
+    elif not answer_val.strip():
+        errors.append("finalizer_empty_answer")
+    known = {str(item) for item in valid_evidence_ids}
+    evidence_ids = payload.get("evidence_ids")
+    if not isinstance(evidence_ids, list):
+        errors.append("finalizer_evidence_ids_type")
+    else:
+        unknown = [str(item) for item in evidence_ids if str(item) not in known]
+        if unknown:
+            errors.append("finalizer_unknown_evidence_id")
+    unsupported = payload.get("unsupported_fields")
+    if not isinstance(unsupported, list) or any(not isinstance(item, str) for item in unsupported):
+        errors.append("finalizer_unsupported_fields_type")
+    return list(dict.fromkeys(errors))
 
 
 _CONFLICT_RE = re.compile(
@@ -692,7 +912,7 @@ def classify_uncertainty_state(
         and not contract.numeric_only
         and not contract.json_only
         and not contract.target_unit
-        and answer_overlap < ANSWER_OVERLAP_MIN
+        and answer_overlap < settings.answer_overlap_min
     ):
         return "unverified_answer"
     return "verified"
@@ -715,16 +935,16 @@ def validate_answer(
 ) -> Dict[str, Any]:
     """Validate a candidate answer before it may be submitted.
 
-    Returns a dict with ok/probability/reasons/warnings.  Hard ``reasons`` are
-    limited to non-answers (empty/placeholder/process/tool errors), unverified
-    tool rounds and explicit output-format failures (JSON, tightened
-    numeric-only, duplicate multi-field values, length).  Missing separators
-    in a multi-field answer are a soft warning that lowers confidence instead
-    of a hard rejection.  Soft wording/overlap checks (label prefix, concise
-    style, evidence lexical overlap, per-field lexical verification) are
-    reported in ``warnings`` and never rewrite or block an otherwise valid
-    answer.  ``fallback_abstain`` is only for the deterministic post-retry
-    fallback, never for model-generated text.
+    Returns a dict with ok/reasons/warnings plus a deterministic derived
+    ``probability`` diagnostic (never used to accept, reject or retry an
+    answer).  Hard ``reasons`` are limited to non-answers
+    (empty/placeholder/process/tool errors), unverified tool rounds and
+    explicit output-format failures (JSON, tightened numeric-only, duplicate
+    multi-field values, length).  Missing separators in a multi-field answer
+    are a soft warning instead of a hard rejection.  Soft wording/overlap
+    checks are reported in ``warnings`` and never rewrite or block an
+    otherwise valid answer.  ``fallback_abstain`` is only for the
+    deterministic post-retry fallback, never for model-generated text.
     """
     text = str(answer or "").strip()
     contract = contract or OutputContract()
@@ -823,7 +1043,7 @@ def validate_answer(
         and not contract.json_only
         and not contract.target_unit
         and script_comparable
-        and answer_overlap < ANSWER_OVERLAP_MIN
+        and answer_overlap < settings.answer_overlap_min
     ):
         # Soft lexical-support warning: evidence can be phrased very
         # differently or translated; do not block or trigger a rewrite loop.
@@ -862,11 +1082,10 @@ def validate_answer(
         reasons.extend(validate_json_schema(text, prompt_for_contract))
 
     ok = not reasons
-    prob = ANSWER_PROB_OK if ok else ANSWER_PROB_REJECTED
-    if ok and "multi_field_incomplete" in warnings:
-        prob = ANSWER_PROB_MULTI_FIELD_PARTIAL
-    if ok and honest_uncertain:
-        prob = min(prob, ANSWER_PROB_HONEST_UNCERTAIN_CAP)
+    unique_warnings = list(dict.fromkeys(warnings))
+    # Derived diagnostic only (not a model probability, never decides flow):
+    # a deterministic decreasing function of failed checks/soft warnings.
+    prob = 0.0 if reasons else round(1.0 / (1.0 + 0.5 * len(unique_warnings)), 3)
     uncertainty_state = classify_uncertainty_state(
         text=text, contract=contract, evidence_count=evidence_count,
         tool_round_done=tool_round_done, needs_tool=needs_tool,
@@ -877,7 +1096,7 @@ def validate_answer(
     return {
         "ok": ok, "probability": prob,
         "reasons": list(dict.fromkeys(reasons)),
-        "warnings": list(dict.fromkeys(warnings)),
+        "warnings": unique_warnings,
         "honest_uncertain": honest_uncertain, "uncertainty_state": uncertainty_state,
     }
 
