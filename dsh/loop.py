@@ -2279,11 +2279,22 @@ class AgentLoop:
             dbg.mkdir(parents=True, exist_ok=True)
             stamp = datetime.now(timezone.utc).strftime("%H%M%S") + "_" + hashlib.sha1((st.prompt + str(time.time())).encode("utf-8", "replace")).hexdigest()[:6]
             (dbg / f"trace_{stamp}.jsonl").write_text(st.trace_path.read_text(encoding="utf-8", errors="replace"), encoding="utf-8")
+            store_enabled = st.memory.evidence_store_enabled()
+            if store_enabled:
+                st.memory.save_evidence_store(dbg / "evidence_store.json")
+            evidence_total = len(st.memory.evidence_store_entries())
+            evidence_shown = st.memory.evidence_shown()
+            if store_enabled and evidence_total and not evidence_shown:
+                evidence_shown = min(2, evidence_total)
             (dbg / f"summary_{stamp}.json").write_text(json.dumps({
                 "prompt": st.prompt, "answer": st.answer, "contract": st.contract.to_dict(),
                 "contract_source": st.contract_source,
                 "contract_skipped": st.contract_skipped,
                 "task_score": st.task_score, "evidence_count": st.memory.evidence_count(),
+                "evidence_total": evidence_total,
+                "evidence_shown": evidence_shown,
+                "evidence_store_enabled": bool(store_enabled),
+                "evidence_store_file": "evidence_store.json" if store_enabled else None,
                 "plan": st.plan, "plan_source": st.plan_source,
                 "model_routing": st.model_routing,
                 "model_usage": aggregate_model_usage(st.llm_calls),

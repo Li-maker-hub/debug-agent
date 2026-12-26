@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 from .agent_contract import (
@@ -46,6 +48,70 @@ def _truncate_to_tokens(text: str, max_tokens: float) -> str:
         else:
             hi = mid - 1
     return s[:lo].rstrip()
+
+
+def evidence_store_enabled() -> bool:
+    """HB_EVIDENCE_STORE=0 restores the legacy digest / no-store behavior."""
+    raw = os.environ.get("HB_EVIDENCE_STORE", "1")
+    return str(raw).strip().lower() not in ("0", "false", "off", "no")
+
+
+_KEY_LINE_RE = re.compile(
+    r"关键|总计|合计|共计|总数|小计|结果|答案|结论|已核对|"
+    r"\b(?:total|sum|count|result|answer|matches|verified|final)\b|https?://|=",
+    re.I,
+)
+
+
+def _build_evidence_quote(text: str, fallback: str = "", max_chars: int = 1200) -> str:
+    """Keep a long evidence quote useful: cap at max_chars but preserve key lines."""
+    raw = str(text or "").strip() or str(fallback or "").strip()
+    if len(raw) <= max_chars:
+        return raw
+    lines = [ln.rstrip() for ln in raw.splitlines() if ln.strip()]
+    key_lines: List[str] = []
+    used = 0
+    for ln in lines:
+        if not _KEY_LINE_RE.search(ln):
+            continue
+        piece = ln[:260]
+        if piece in key_lines:
+            continue
+        if used + len(piece) + 1 > 420:
+            break
+        key_lines.append(piece)
+        used += len(piece) + 1
+    head_budget = 640
+    tail_budget = 320
+    sep = "\n...\n"
+    key_block = sep.join(key_lines[:4])[:420]
+    head = raw[:head_budget].rstrip()
+    tail = raw[-tail_budget:].lstrip() if tail_budget else ""
+    parts = [head]
+    if key_block and key_block not in head:
+        parts.append(key_block)
+    if tail and tail not in head and (not key_block or tail not in key_block):
+        parts.append(tail)
+    out = sep.join(p for p in parts if p)
+    if len(out) > max_chars:
+        # Preserve the key block while trimming the head/tail fills.
+        if key_block:
+            room = max(0, max_chars - len(key_block) - 2 * len(sep))
+            h = min(len(head), room // 2)
+            t = min(len(tail), max(0, room - h))
+            out = sep.join(p for p in [raw[:h].rstrip(), key_block, raw[-t:].lstrip() if t else ""] if p)
+        if len(out) > max_chars:
+            out = out[:max_chars].rstrip()
+    return out
+
+
+def _evidence_url(item: Dict[str, Any]) -> str:
+    source = str(item.get("source") or "").strip()
+    if re.match(r"https?://", source, re.I):
+        return source
+    blob = str(item.get("quote") or item.get("text") or "")
+    m = re.search(r"https?://[^\s|<>\"')]+", blob)
+    return m.group(0).rstrip(".,;") if m else ""
 
 
 def _args_key(name: str, args: Dict[str, Any]) -> str:
@@ -236,6 +302,8 @@ class WorkingMemory:
         self.fields: List[str] = split_requested_fields(self.prompt)
         self.constraints: List[str] = extract_task_constraints(self.prompt)
         self.tool_failures: List[Dict[str, str]] = []
+        self._next_evidence_seq = 1
+        self._evidence_shown = 0
 
     @staticmethod
     def _looks_failed(text: str) -> bool:
@@ -397,25 +465,42 @@ class WorkingMemory:
             return 0
         added_count = 0
         fallback_key = _args_key(name, args)
+        store_enabled = evidence_store_enabled()
+        quote_tools = ("read_file", "write_file", "run_python", "run_command")
         for item in self._summarize(name, args, text):
             key = str(item.get("_key") or fallback_key)
             item["_key"] = key
+            if store_enabled:
+                quote_src = text if name in quote_tools else str(item.get("text") or text)
+                item["quote"] = _build_evidence_quote(quote_src, str(item.get("text") or ""))
+                item["status"] = "ok"
             # Only an exact duplicate call (same full args / same query / same
             # fetch part) replaces an old entry.  Similar scripts whose first
             # 80 chars match must keep separate evidence entries.
             replaced = False
             for idx, old in enumerate(self.evidence):
                 if old.get("_key") == key:
+                    if store_enabled:
+                        old_id = old.get("id")
+                        if old_id:
+                            item["id"] = old_id
+                        else:
+                            item["id"] = f"E{self._next_evidence_seq}"
+                            self._next_evidence_seq += 1
                     self.evidence[idx] = item
                     replaced = True
                     break
             if not replaced:
+                if store_enabled:
+                    item["id"] = f"E{self._next_evidence_seq}"
+                    self._next_evidence_seq += 1
                 self.evidence.append(item)
                 added_count += 1
         if len(self.evidence) > self.max_items:
             self.evidence = self.evidence[-self.max_items:]
-        for idx, item in enumerate(self.evidence, 1):
-            item["id"] = f"E{idx}"
+        if not store_enabled:
+            for idx, item in enumerate(self.evidence, 1):
+                item["id"] = f"E{idx}"
         return added_count
 
     def add_excluded(self, item: str) -> None:
@@ -440,12 +525,64 @@ class WorkingMemory:
                 "tool": item.get("tool"),
                 "kind": item.get("kind"),
                 "source": item.get("source"),
+                "url": _evidence_url(item),
                 "observed_at": item.get("observed_at"),
                 "supports_fields": item.get("supports_fields") or [],
-                "chars": len(str(item.get("text") or "")),
+                "chars": len(str(item.get("quote") or item.get("text") or "")),
             }
             for idx, item in enumerate(self.evidence)
         ]
+
+    def evidence_store_enabled(self) -> bool:
+        return evidence_store_enabled()
+
+    def evidence_shown(self) -> int:
+        return int(self._evidence_shown)
+
+    def evidence_store_entries(self) -> List[Dict[str, Any]]:
+        entries: List[Dict[str, Any]] = []
+        for idx, item in enumerate(self.evidence):
+            quote = str(item.get("quote") or item.get("text") or "")
+            entries.append({
+                "id": str(item.get("id") or f"E{idx + 1}"),
+                "kind": str(item.get("kind") or "other"),
+                "source": str(item.get("source") or ""),
+                "url": _evidence_url(item),
+                "quote": quote,
+                "supports_fields": list(item.get("supports_fields") or []),
+                "observed_at": item.get("observed_at"),
+                "status": str(item.get("status") or "ok"),
+                "tool": item.get("tool"),
+                "chars": len(quote),
+            })
+        return entries
+
+    def evidence_store_payload(self) -> Dict[str, Any]:
+        entries = self.evidence_store_entries()
+        return {
+            "version": 1,
+            "enabled": evidence_store_enabled(),
+            "total": len(entries),
+            "shown": self.evidence_shown(),
+            "entries": entries,
+        }
+
+    def save_evidence_store(self, path: Any) -> None:
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            json.dumps(self.evidence_store_payload(), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+    def read_evidence(self, evidence_id: str) -> Optional[str]:
+        wanted = str(evidence_id or "").strip().upper()
+        if wanted and not wanted.startswith("E"):
+            wanted = "E" + wanted
+        for item in self.evidence:
+            if str(item.get("id") or "").upper() == wanted:
+                return str(item.get("quote") or item.get("text") or "")
+        return None
 
     def field_evidence_coverage(self) -> Dict[str, List[str]]:
         coverage: Dict[str, List[str]] = {}
@@ -529,6 +666,136 @@ class WorkingMemory:
         return pending
 
     def digest(self, max_chars: int = 3400, max_tokens: Optional[float] = None) -> str:
+        if not evidence_store_enabled():
+            return self._digest_legacy(max_chars=max_chars, max_tokens=max_tokens)
+        return self._digest_store(max_chars=max_chars, max_tokens=max_tokens)
+
+    def _digest_head_tail(self) -> tuple:
+        head_parts = [contract_instruction(self.contract), "", "[SCRATCHPAD / WORKING MEMORY]"]
+        if self.fields:
+            head_parts.append("Checklist (answer every requested clause in order): " + " | ".join(
+                f"F{i}={f[:120]}" for i, f in enumerate(self.fields, 1)
+            ))
+        if self.constraints:
+            head_parts.append("Constraints: " + "; ".join(self.constraints))
+        coverage = self.field_evidence_coverage()
+        if coverage:
+            head_parts.append("Field evidence map: " + "; ".join(
+                f"{field}->{','.join(ids) if ids else '?'}" for field, ids in coverage.items()
+            ))
+        if self.candidates:
+            head_parts.append("Candidates: " + "; ".join(
+                f"{k} [{v}]" for k, v in list(self.candidates.items())[:8]
+            ))
+        head = "\n".join(head_parts)
+        tail_parts: List[str] = []
+        if self.excluded:
+            tail_parts.append("Excluded/rejected: " + "; ".join(self.excluded))
+        if self.notes:
+            tail_parts.append("Notes: " + "; ".join(self.notes))
+        if self.tool_failures:
+            tail_parts.append("Tool failures: " + "; ".join(
+                f"{x.get('tool')}={x.get('status')}" for x in self.tool_failures[-4:]
+            ))
+        status = (
+            "Evidence collected; verify every checklist clause and contract field before finalizing."
+            if self.evidence
+            else "No evidence yet; use the appropriate tool before answering (or state uncertainty only if no tool path exists)."
+        )
+        tail_parts.append("Status: " + status)
+        return head, "\n".join(tail_parts)
+
+    @staticmethod
+    def _digest_fits(text: str, max_chars: int, max_tokens: Optional[float]) -> bool:
+        if len(text) > max_chars:
+            return False
+        if max_tokens is not None and estimate_tokens(text) > float(max_tokens):
+            return False
+        return True
+
+    def _digest_store(self, max_chars: int, max_tokens: Optional[float]) -> str:
+        head, tail = self._digest_head_tail()
+        evidence = self.evidence[-14:]
+        if not evidence:
+            out = head + "\nNo successful tool evidence has been collected yet.\n" + tail
+            self._evidence_shown = 0
+            return out
+
+        def index_lines(compact: bool) -> List[str]:
+            lines = ["Evidence index:"]
+            for item in evidence:
+                eid = str(item.get("id") or "E?")
+                tool = str(item.get("tool") or "?")
+                source = str(item.get("source") or item.get("url") or tool)
+                fields = item.get("supports_fields") or []
+                fpart = f" [F{','.join(str(x) for x in fields)}]" if fields else ""
+                if compact:
+                    lines.append(f"{eid} [{tool}] {source[:90]}{fpart}"[:180])
+                else:
+                    snippet = re.sub(r"\s+", " ", str(item.get("text") or item.get("quote") or ""))[:64]
+                    lines.append(
+                        f"{eid} [{tool}] {source[:100]}{fpart} :: {snippet}"[:190]
+                    )
+            return lines
+
+        def latest_entries() -> List[Dict[str, Any]]:
+            return evidence[-2:]
+
+        def latest_body(item: Dict[str, Any]) -> str:
+            if item.get("tool") in ("run_python", "run_command"):
+                return str(item.get("text") or item.get("quote") or "")
+            return str(item.get("quote") or item.get("text") or "")
+
+        def build_text(idx_lines: List[str], cap: int) -> tuple:
+            latest_lines = ["Latest complete:"]
+            for item in latest_entries():
+                eid = str(item.get("id") or "E?")
+                tool = str(item.get("tool") or "?")
+                prefix = f"{eid} [{tool}]: "
+                body = latest_body(item)
+                room = max(24, cap - len(prefix))
+                body = _build_evidence_quote(body, "", max_chars=room)
+                latest_lines.append(prefix + body)
+            text = head + "\n" + "\n".join(idx_lines) + "\n" + "\n".join(latest_lines) + "\n" + tail
+            return text, len(latest_entries())
+
+        for compact in (False, True):
+            idx_lines = index_lines(compact)
+            for cap in (1200, 900, 700, 520, 380, 260, 160, 90, 50):
+                out, shown = build_text(idx_lines, cap)
+                if self._digest_fits(out, max_chars, max_tokens):
+                    self._evidence_shown = max(1, shown)
+                    return out
+
+        # Very tight budgets: keep the tail (Status / failures) intact and fit
+        # a compact evidence block into whatever remains.
+        idx_lines = index_lines(True)
+        minimal_block = "\n".join(idx_lines + ["Latest complete:"] + [
+            f"{item.get('id') or 'E?'} [{item.get('tool') or '?'}]: "
+            + re.sub(r"\s+", " ", latest_body(item))[:60]
+            for item in latest_entries()
+        ])
+        prefix = head + "\n" + minimal_block
+        avail_chars = max(40, max_chars - len(tail) - 1)
+        if len(prefix) > avail_chars:
+            prefix = prefix[: max(0, avail_chars - 12)].rstrip() + "\n...[truncated]"
+        if max_tokens is not None:
+            tail_tokens = estimate_tokens(tail)
+            rem = max(12.0, float(max_tokens) - tail_tokens - 1.0)
+            if estimate_tokens(prefix) > rem:
+                prefix = _truncate_to_tokens(prefix, rem)
+        out = (prefix + "\n" + tail) if prefix else tail
+        if len(out) > max_chars:
+            out = out[-max_chars:]
+        if max_tokens is not None and estimate_tokens(out) > float(max_tokens):
+            tail_tokens = estimate_tokens(tail)
+            rem = max(8.0, float(max_tokens) - tail_tokens - 1.0)
+            prefix = _truncate_to_tokens(prefix, rem)
+            out = (prefix + "\n" + tail) if prefix else tail
+        self._evidence_shown = max(1, len(latest_entries())) if "Latest complete" in out else 0
+        return out
+
+    def _digest_legacy(self, max_chars: int = 3400, max_tokens: Optional[float] = None) -> str:
         head_parts = [contract_instruction(self.contract), "", "[SCRATCHPAD / WORKING MEMORY]"]
         if self.fields:
             head_parts.append("Checklist (answer every requested clause in order): " + " | ".join(
