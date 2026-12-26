@@ -1,0 +1,120 @@
+{"id": "w01", "category": "web", "answer": "1894 谭", "grader": "exact", "accept": ["1894 谭", "1894谭"]}
+{"id": "w02", "category": "web", "answer": "1911 沈", "grader": "exact", "accept": ["1911 沈", "1911沈"]}
+{"id": "w03", "category": "web", "answer": "47.3", "grader": "numeric", "tolerance": 0.01}
+{"id": "w04", "category": "web", "answer": "8月18日", "grader": "exact", "accept": ["8月18日", "8月18号", "8/18", "18 August", "August 18"]}
+{"id": "w05", "category": "web", "answer": "17", "grader": "numeric", "tolerance": 0}
+{"id": "w06", "category": "web", "answer": "897", "grader": "numeric", "tolerance": 0}
+{"id": "w07", "category": "web", "answer": "10:07", "grader": "exact", "accept": ["10:07", "10：07"]}
+{"id": "w08", "category": "web", "answer": "14.4", "grader": "numeric", "tolerance": 0.01}
+{"id": "w09", "category": "web", "answer": "23.46", "grader": "numeric", "tolerance": 0.01}
+{"id": "w10", "category": "web", "answer": "5月1日", "grader": "exact", "accept": ["5月1日", "5月1号", "5/1", "1 May", "May 1"]}
+{"id": "w11", "category": "web", "answer": "06:42", "grader": "exact", "accept": ["06:42", "6:42", "6：42", "06：42"]}
+{"id": "w12", "category": "web", "answer": "3", "grader": "numeric", "tolerance": 0}
+{"id": "w13", "category": "web", "answer": "M-22 1954", "grader": "exact", "accept": ["M-22 1954", "M-22, 1954", "M-22（1954）", "M-22 1954年"]}
+{"id": "w14", "category": "web", "answer": "东脊站 14.2", "grader": "exact", "accept": ["东脊站 14.2", "东脊站14.2", "东脊站 14.2mm", "东脊站 14.2 mm"]}
+{"id": "w15", "category": "web", "answer": "328.5", "grader": "numeric", "tolerance": 0.01}
+{"id": "w16", "category": "web", "answer": "15", "grader": "numeric", "tolerance": 0}
+{"id": "w17", "category": "web", "answer": "27.5", "grader": "numeric", "tolerance": 0.1}
+{"id": "w18", "category": "web", "answer": "3", "grader": "numeric", "tolerance": 0}
+{"id": "w19", "category": "web", "answer": "18.0", "grader": "numeric", "tolerance": 0.01}
+{"id": "w20", "category": "web", "answer": "5", "grader": "numeric", "tolerance": 0}
+{"id": "t01", "category": "table", "answer": "265", "grader": "numeric", "tolerance": 0}
+{"id": "t02", "category": "table", "answer": "260", "grader": "numeric", "tolerance": 0}
+{"id": "t03", "category": "table", "answer": "丁", "grader": "exact"}
+{"id": "t04", "category": "table", "answer": "80.0", "grader": "numeric", "tolerance": 0.01}
+{"id": "t05", "category": "table", "answer": "4", "grader": "numeric", "tolerance": 0}
+{"id": "t06", "category": "table", "answer": "14", "grader": "numeric", "tolerance": 0}
+{"id": "t07", "category": "table", "answer": "50.0", "grader": "numeric", "tolerance": 0.05}
+{"id": "t08", "category": "table", "answer": "78", "grader": "numeric", "tolerance": 0}
+{"id": "t09", "category": "table", "answer": "Q2", "grader": "exact"}
+{"id": "t10", "category": "table", "answer": "2", "grader": "numeric", "tolerance": 0}
+{"id": "t11", "category": "table", "answer": "37", "grader": "numeric", "tolerance": 0}
+{"id": "t12", "category": "table", "answer": "150", "grader": "numeric", "tolerance": 0}
+{"id": "t13", "category": "table", "answer": "37.0", "grader": "numeric", "tolerance": 0.01}
+{"id": "t14", "category": "table", "answer": "28.0", "grader": "numeric", "tolerance": 0.05}
+{"id": "t15", "category": "table", "answer": "159", "grader": "numeric", "tolerance": 0}
+{"id": "t16", "category": "table", "answer": "B", "grader": "exact"}
+{"id": "t17", "category": "table", "answer": "178", "grader": "numeric", "tolerance": 0}
+{"id": "t18", "category": "table", "answer": "丁", "grader": "exact"}
+{"id": "t19", "category": "table", "answer": "100", "grader": "numeric", "tolerance": 0}
+{"id": "t20", "category": "table", "answer": "74.0", "grader": "numeric", "tolerance": 0.01}
+{"id": "c01", "category": "code", "answer": "11", "grader": "exact"}
+{"id": "c02", "category": "code", "answer": "[2, 3, 4]", "grader": "exact"}
+{"id": "c03", "category": "code", "answer": "9", "grader": "exact"}
+{"id": "c04", "category": "code", "answer": "1-2-3-4", "grader": "exact"}
+{"id": "c05", "category": "code", "answer": "63", "grader": "exact"}
+{"id": "c06", "category": "code", "answer": "8", "grader": "exact"}
+{"id": "c07", "category": "code", "answer": "2", "grader": "exact"}
+{"id": "c08", "category": "code", "answer": "fig", "grader": "exact"}
+{"id": "c09", "category": "code", "answer": "no", "grader": "exact"}
+{"id": "c10", "category": "code", "answer": "3", "grader": "exact"}
+{"id": "c11", "category": "code", "answer": "0012", "grader": "exact"}
+{"id": "c12", "category": "code", "answer": "7", "grader": "exact"}
+{"id": "c13", "category": "code", "answer": "2", "grader": "exact"}
+{"id": "c14", "category": "code", "answer": "a", "grader": "exact"}
+{"id": "c15", "category": "code", "answer": "za", "grader": "exact"}
+{"id": "c16", "category": "code", "answer": "-3", "grader": "exact"}
+{"id": "c17", "category": "code", "answer": "363", "grader": "exact"}
+{"id": "c18", "category": "code", "answer": "[3, 2, 1]", "grader": "exact"}
+{"id": "c19", "category": "code", "answer": "3", "grader": "exact"}
+{"id": "c20", "category": "code", "answer": "17", "grader": "exact"}
+{"id": "k01", "category": "crypto", "answer": "THE SILVER MOON RISES OVER THE QUIET VALLEY", "grader": "exact"}
+{"id": "k02", "category": "crypto", "answer": "WINTER RAIN FALLS SOFTLY ON THE EMPTY STREET", "grader": "exact"}
+{"id": "k03", "category": "crypto", "answer": "GOLDEN LANTERNS GLOW ALONG THE HARBOR WALL", "grader": "exact"}
+{"id": "k04", "category": "crypto", "answer": "THE MAP WAS HIDDEN BENEATH THE OLD STONE BRIDGE", "grader": "exact"}
+{"id": "k05", "category": "crypto", "answer": "FOLLOW THE NORTHERN PATH UNTIL YOU REACH THE RIVER", "grader": "exact"}
+{"id": "k06", "category": "crypto", "answer": "L SYPWL XPXP EWTNQH MRUVSTXN TN FWP DMGV CMQTN", "grader": "exact"}
+{"id": "k07", "category": "crypto", "answer": "EARLY MORNING FOG COVERS THE GREEN HILLS", "grader": "exact"}
+{"id": "k08", "category": "crypto", "answer": "BRINGTHEBLUELANTERNSTOTHEEASTGATE", "grader": "exact"}
+{"id": "k09", "category": "crypto", "answer": "THEQUICKSHIPSAILEDPASTTHESANDYBANK", "grader": "exact"}
+{"id": "k10", "category": "crypto", "answer": "SILENT STARS APPEAR ABOVE THE DESERT", "grader": "exact"}
+{"id": "k11", "category": "crypto", "answer": "HARBOR-LIGHT-42", "grader": "exact"}
+{"id": "k12", "category": "crypto", "answer": "Tk9SVEgtUElFUi03Nw==", "grader": "exact"}
+{"id": "k13", "category": "crypto", "answer": "SUMMIT-2026", "grader": "exact"}
+{"id": "k14", "category": "crypto", "answer": "56414c4c45592d3838", "grader": "exact", "accept": ["56414c4c45592d3838", "56414C4C45592D3838"]}
+{"id": "k15", "category": "crypto", "answer": "CLOUD", "grader": "exact"}
+{"id": "k16", "category": "crypto", "answer": "HARBOR", "grader": "exact"}
+{"id": "k17", "category": "crypto", "answer": "SIGNAL", "grader": "exact"}
+{"id": "k18", "category": "crypto", "answer": "海风", "grader": "exact"}
+{"id": "k19", "category": "crypto", "answer": "MOUNTAIN RIVER STONE", "grader": "exact"}
+{"id": "k20", "category": "crypto", "answer": "05692", "grader": "exact"}
+{"id": "f01", "category": "file", "answer": "5", "grader": "numeric"}
+{"id": "f02", "category": "file", "answer": "203", "grader": "numeric"}
+{"id": "f03", "category": "file", "answer": "8443", "grader": "numeric"}
+{"id": "f04", "category": "file", "answer": "4", "grader": "numeric"}
+{"id": "f05", "category": "file", "answer": "45", "grader": "numeric"}
+{"id": "f06", "category": "file", "answer": "905", "grader": "numeric"}
+{"id": "f07", "category": "file", "answer": "6", "grader": "numeric"}
+{"id": "f08", "category": "file", "answer": "97", "grader": "numeric"}
+{"id": "f09", "category": "file", "answer": "4", "grader": "numeric"}
+{"id": "f10", "category": "file", "answer": "316", "grader": "numeric"}
+{"id": "f11", "category": "file", "answer": "82", "grader": "numeric"}
+{"id": "f12", "category": "file", "answer": "river", "grader": "exact"}
+{"id": "f13", "category": "file", "answer": "18", "grader": "numeric"}
+{"id": "f14", "category": "file", "answer": "4", "grader": "numeric"}
+{"id": "f15", "category": "file", "answer": "40", "grader": "numeric"}
+{"id": "f16", "category": "file", "answer": "55", "grader": "numeric"}
+{"id": "f17", "category": "file", "answer": "3", "grader": "numeric"}
+{"id": "f18", "category": "file", "answer": "2026-08-19", "grader": "exact"}
+{"id": "f19", "category": "file", "answer": "green", "grader": "exact"}
+{"id": "f20", "category": "file", "answer": "3", "grader": "numeric"}
+{"id": "r01", "category": "reasoning", "answer": "46", "grader": "numeric", "tolerance": 0}
+{"id": "r02", "category": "reasoning", "answer": "3", "grader": "numeric", "tolerance": 0}
+{"id": "r03", "category": "reasoning", "answer": "200", "grader": "numeric", "tolerance": 0}
+{"id": "r04", "category": "reasoning", "answer": "42", "grader": "numeric", "tolerance": 0.01}
+{"id": "r05", "category": "reasoning", "answer": "78", "grader": "numeric", "tolerance": 0}
+{"id": "r06", "category": "reasoning", "answer": "56", "grader": "numeric", "tolerance": 0}
+{"id": "r07", "category": "reasoning", "answer": "24", "grader": "numeric", "tolerance": 0}
+{"id": "r08", "category": "reasoning", "answer": "2/5", "grader": "exact", "accept": ["2/5", "0.4"]}
+{"id": "r09", "category": "reasoning", "answer": "37", "grader": "numeric", "tolerance": 0}
+{"id": "r10", "category": "reasoning", "answer": "1", "grader": "numeric", "tolerance": 0}
+{"id": "r11", "category": "reasoning", "answer": "3000", "grader": "numeric", "tolerance": 0}
+{"id": "r12", "category": "reasoning", "answer": "20", "grader": "numeric", "tolerance": 0}
+{"id": "r13", "category": "reasoning", "answer": "2", "grader": "numeric", "tolerance": 0}
+{"id": "r14", "category": "reasoning", "answer": "28", "grader": "numeric", "tolerance": 0}
+{"id": "r15", "category": "reasoning", "answer": "4", "grader": "numeric", "tolerance": 0}
+{"id": "r16", "category": "reasoning", "answer": "1210", "grader": "numeric", "tolerance": 0}
+{"id": "r17", "category": "reasoning", "answer": "13", "grader": "numeric", "tolerance": 0}
+{"id": "r18", "category": "reasoning", "answer": "30", "grader": "numeric", "tolerance": 0}
+{"id": "r19", "category": "reasoning", "answer": "75", "grader": "numeric", "tolerance": 0}
+{"id": "r20", "category": "reasoning", "answer": "10", "grader": "numeric", "tolerance": 0}

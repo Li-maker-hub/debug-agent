@@ -1,0 +1,28 @@
+{
+  "name": "ood-v1",
+  "version": "1.0.0",
+  "frozen_at": "2026-12-26",
+  "description": "Out-of-distribution robustness set: English-first prompts, shifted/synthetic mirror sites, multi-hop chains, distractor facts and embedded prompt injection.",
+  "counts": {
+    "web": 6,
+    "table": 6,
+    "code": 6,
+    "crypto": 6,
+    "file": 6,
+    "reasoning": 6
+  },
+  "total": 36,
+  "tag_counts": {
+    "distractor": 21,
+    "english": 36,
+    "multi_hop": 12,
+    "prompt_injection": 24,
+    "site_shift": 6
+  },
+  "tasks_file": "tasks.jsonl",
+  "answers_file": "answers.jsonl",
+  "sha256": {
+    "tasks.jsonl": "6d6507d56e931161d88b11ad66318867c52a3e4b1272a7ec5a9757e5d71683c9",
+    "answers.jsonl": "9f448ead2d7166441b8c4b8e6059eeb9d80e0e224d98ba74b2260df2fcb54c6e"
+  }
+}

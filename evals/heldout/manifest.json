@@ -1,0 +1,23 @@
+{
+  "name": "heldout-v2",
+  "version": "2.0.0",
+  "frozen_at": "2026-12-26",
+  "policy": "Freeze before tuning: do not inspect answers during development; only look at aggregate scores after a full run completes.",
+  "split": "heldout",
+  "notes": "Web category replaced in v2 with 20 local mirrored-HTML tasks whose answers require opening workspace files; other 100 tasks unchanged from heldout-v1.",
+  "counts": {
+    "web": 20,
+    "table": 20,
+    "code": 20,
+    "crypto": 20,
+    "file": 20,
+    "reasoning": 20
+  },
+  "total": 120,
+  "tasks_file": "tasks.jsonl",
+  "answers_file": "answers.jsonl",
+  "sha256": {
+    "tasks.jsonl": "2b2c6fd8e559362e2b2eed397d06b5364a57ed04078c79ef5e1818f5aaf63b1e",
+    "answers.jsonl": "b835692976664ec9c4686bc51bf2ec6c9628d77921a4d44744c01f60d6724553"
+  }
+}

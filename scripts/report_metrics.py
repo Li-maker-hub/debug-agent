@@ -1,0 +1,738 @@
+"""Report primary quality metrics and secondary health metrics for eval runs.
+
+Primary metrics (task success, field accuracy, refusal/false-refusal rates,
+average rounds, token usage) are separated from health counters
+(timeouts/format errors) and every failed task is classified into one of the
+eight failure categories:
+
+  检索未召回 / 证据矛盾 / 格式错 / 门禁误杀 / 超时 / 算错 / 契约误判 / 模型拒答
+
+Supported inputs:
+  * a replay report JSON (``evals/report.json`` with a ``cases`` list)
+  * a ``result.json`` file or a directory tree containing ``result.json``
+  * a JSONL file of task records
+
+Usage:
+  python scripts/report_metrics.py --input evals/report.json
+  python scripts/report_metrics.py --input research/heldout_runs/... --answers evals/heldout/answers.jsonl
+  python scripts/report_metrics.py --input ... --out /tmp/metrics.json
+  python scripts/report_metrics.py --verify-manifests
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+FAILURE_ORDER = [
+    "retrieval_miss",
+    "evidence_conflict",
+    "format_error",
+    "gate_false_reject",
+    "timeout",
+    "wrong_answer",
+    "contract_misjudge",
+    "model_refusal",
+]
+FAILURE_LABELS = {
+    "retrieval_miss": "检索未召回",
+    "evidence_conflict": "证据矛盾",
+    "format_error": "格式错",
+    "gate_false_reject": "门禁误杀",
+    "timeout": "超时",
+    "wrong_answer": "算错",
+    "contract_misjudge": "契约误判",
+    "model_refusal": "模型拒答",
+}
+_ALIASES = {label: key for key, label in FAILURE_LABELS.items()}
+_ALIASES.update({
+    "retrieval": "retrieval_miss",
+    "wrong": "wrong_answer",
+    "arithmetic": "wrong_answer",
+    "gate_false_rejection": "gate_false_reject",
+    "false_reject": "gate_false_reject",
+    "false_refusal": "gate_false_reject",
+    "contract": "contract_misjudge",
+    "refusal": "model_refusal",
+    "model_refused": "model_refusal",
+    "parse_error": "format_error",
+})
+
+_REFUSAL_RE = re.compile(
+    r"^(?:无法确定|无法回答|不能确定|不确定|不知道|暂无法确定|缺乏证据|证据不足|"
+    r"unable\s+to\s+determine|cannot\s+determine|can't\s+determine|"
+    r"not\s+enough\s+information|insufficient\s+evidence|unknown|i\s+don't\s+know)"
+    r"(?:\s|[。.!！:：;；,，(（].*)?$",
+    re.I,
+)
+_NUMBER_RE = re.compile(r"[-+]?\d+(?:\.\d+)?")
+
+
+def is_refusal(answer: str) -> bool:
+    return bool(_REFUSAL_RE.match(str(answer or "").strip()))
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"\s+", " ", str(text or "").strip()).strip("\"'`")
+
+
+def _as_number(text: str) -> Optional[float]:
+    text = str(text or "").replace(",", "").replace("，", "").strip()
+    if text.endswith("%"):
+        text = text[:-1].strip()
+    m = _NUMBER_RE.search(text)
+    if not m:
+        return None
+    try:
+        return float(m.group(0))
+    except Exception:
+        return None
+
+
+def grade_field(answer: str, spec: Dict[str, Any]) -> bool:
+    """Grade one answer/field against a flexible answer specification."""
+    ans = _norm(answer)
+    if "regex" in spec:
+        try:
+            return bool(re.search(str(spec["regex"]), str(answer or ""), re.S))
+        except re.error:
+            return False
+    expected = spec.get("answer")
+    if expected is None and "accept" in spec and spec["accept"]:
+        expected = spec["accept"][0]
+    if expected is None:
+        return False
+    grader = str(spec.get("grader") or ("numeric" if isinstance(expected, (int, float)) else "exact"))
+    if grader == "numeric":
+        actual_num = _as_number(str(answer or ""))
+        expected_num = _as_number(str(expected))
+        if actual_num is None or expected_num is None:
+            return False
+        tol = spec.get("tolerance")
+        if tol is None:
+            tol = 1e-9
+        return abs(actual_num - expected_num) <= float(tol) + 1e-12
+    if grader == "regex":
+        try:
+            return bool(re.search(str(expected), str(answer or "")))
+        except re.error:
+            return False
+    if grader == "contains":
+        return _norm(expected).lower() in ans.lower()
+    if grader == "set":
+        raw = re.split(r"[,，;；|\n]+", ans)
+        actual_set = {_norm(x).lower() for x in raw if _norm(x)}
+        exp_set = {_norm(str(x)).lower() for x in (spec.get("accept") or [expected])}
+        return actual_set == exp_set
+    # exact / default
+    accept = spec.get("accept")
+    candidates = [str(expected)] + [str(x) for x in accept] if isinstance(accept, list) else [str(expected)]
+    if ans in [_norm(c) for c in candidates]:
+        return True
+    return False
+
+
+def grade_record(answer: str, spec: Optional[Dict[str, Any]]) -> Tuple[Optional[bool], int, int]:
+    """Return (success, fields_correct, fields_total)."""
+    if not spec:
+        return None, 0, 1
+    fields = spec.get("fields")
+    if isinstance(fields, list) and fields:
+        sep = str(spec.get("separator") or r"[;；\n|]+")
+        parts = [_norm(p) for p in re.split(sep, str(answer or "")) if _norm(p)]
+        correct = 0
+        for idx, field_spec in enumerate(fields):
+            fspec = field_spec if isinstance(field_spec, dict) else {"answer": field_spec}
+            part = parts[idx] if idx < len(parts) else ""
+            if grade_field(part, fspec):
+                correct += 1
+        return correct == len(fields), correct, len(fields)
+    ok = grade_field(answer, spec)
+    return ok, (1 if ok else 0), 1
+
+
+def _load_answers(path: Optional[Path]) -> Dict[str, Dict[str, Any]]:
+    mapping: Dict[str, Dict[str, Any]] = {}
+    if path is None or not path.is_file():
+        return mapping
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            item = json.loads(line)
+        except Exception:
+            continue
+        if isinstance(item, dict) and item.get("id") is not None:
+            mapping[str(item["id"])] = item
+    return mapping
+
+
+def _maybe_summary_for(run_dir: Path) -> Dict[str, Any]:
+    debug = run_dir / "debug"
+    if not debug.is_dir():
+        return {}
+    summaries = sorted(debug.glob("summary_*.json"), key=lambda p: p.stat().st_mtime)
+    if not summaries:
+        return {}
+    try:
+        data = json.loads(summaries[-1].read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _load_json_file(path: Path) -> List[Dict[str, Any]]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(data, list):
+        return [x for x in data if isinstance(x, dict)]
+    if isinstance(data, dict):
+        for key in ("cases", "results", "records", "tasks"):
+            if isinstance(data.get(key), list):
+                return [x for x in data[key] if isinstance(x, dict)]
+        return [data]
+    return []
+
+
+def load_records(inputs: Iterable[Path]) -> List[Dict[str, Any]]:
+    records: List[Dict[str, Any]] = []
+    for path in inputs:
+        if path.is_dir():
+            result_files = sorted(path.rglob("result.json"))
+            if result_files:
+                for rf in result_files:
+                    try:
+                        items = _load_json_file(rf)
+                    except Exception:
+                        continue
+                    summary = _maybe_summary_for(rf.parent)
+                    for item in items:
+                        if summary:
+                            item.setdefault("gate", summary.get("gate"))
+                            item.setdefault("task_score", summary.get("task_score"))
+                            item.setdefault("llm_summary", summary.get("llm_summary"))
+                            item.setdefault("llm_calls", summary.get("llm_calls"))
+                            item.setdefault("rounds", summary.get("research_rounds") or summary.get("rounds"))
+                        records.append(item)
+                continue
+            for f in sorted(path.glob("*.jsonl")):
+                records.extend(load_records([f]))
+            continue
+        if path.suffix.lower() == ".jsonl":
+            for line in path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    item = json.loads(line)
+                except Exception:
+                    continue
+                if isinstance(item, dict):
+                    records.append(item)
+            continue
+        records.extend(_load_json_file(path))
+    return records
+
+
+def _canonical_failure(value: Any) -> Optional[str]:
+    if not value:
+        return None
+    key = str(value).strip()
+    if key in FAILURE_LABELS:
+        return key
+    if key in _ALIASES:
+        return _ALIASES[key]
+    low = key.lower()
+    if low in FAILURE_LABELS:
+        return low
+    return _ALIASES.get(low)
+
+
+def _reasons_text(rec: Dict[str, Any]) -> str:
+    parts: List[str] = []
+    for key in ("reason", "reasons", "warnings", "detail", "error", "failure_reason", "remarks"):
+        v = rec.get(key)
+        if isinstance(v, list):
+            parts.extend(str(x) for x in v)
+        elif v:
+            parts.append(str(v))
+    gate = rec.get("gate")
+    if isinstance(gate, dict):
+        for key in ("reasons", "warnings", "uncertainty_state", "rejection_reason"):
+            v = gate.get(key)
+            if isinstance(v, list):
+                parts.extend(str(x) for x in v)
+            elif v:
+                parts.append(str(v))
+    return " ".join(parts).lower()
+
+
+def _record_health(rec: Dict[str, Any]) -> Tuple[bool, bool]:
+    detail = " ".join(
+        str(rec.get(k) or "") for k in ("detail", "error", "failure_reason")
+    ).lower()
+    timeout = bool(rec.get("timed_out") or rec.get("timeout") or rec.get("is_timeout"))
+    if not timeout and any(x in detail for x in ("timed out", "timeout", "超时")):
+        timeout = True
+    format_error = bool(
+        rec.get("format_error") or rec.get("parse_error") or rec.get("invalid_json")
+    )
+    checks = rec.get("checks")
+    if isinstance(checks, dict):
+        if checks.get("hb_result_valid") is False:
+            format_error = True
+        if checks.get("trace_jsonl_valid") is False:
+            format_error = True
+    if not format_error and any(
+        x in detail
+        for x in (
+            "invalid json",
+            "malformed <hb_result>",
+            "expected exactly one <hb_result>",
+            "expected exactly 3 stdout lines",
+            "hb_result missing keys",
+            "hb_result trace is not",
+            "trace file is empty",
+            "failed to prepare workspace",
+        )
+    ):
+        format_error = True
+    return timeout, format_error
+
+
+def _classify_failure(
+    rec: Dict[str, Any],
+    answer: str,
+    refused: bool,
+    success: bool,
+    format_error: bool,
+    health_timeout: bool,
+    category: str,
+) -> str:
+    explicit = _canonical_failure(rec.get("failure_category"))
+    if explicit:
+        return explicit
+    if health_timeout:
+        return "timeout"
+    reasons = _reasons_text(rec)
+    gate = rec.get("gate") if isinstance(rec.get("gate"), dict) else {}
+    if refused:
+        gate_not_ok = bool(gate) and (
+            gate.get("ok") is False
+            or gate.get("used_fallback")
+            or gate.get("submission_blocked")
+            or "fallback" in reasons
+            or "unable to determine" in reasons
+        )
+        if gate_not_ok or _canonical_failure(rec.get("failure_kind")) == "gate_false_reject":
+            return "gate_false_reject"
+        if "gate_false" in reasons or "门禁" in reasons or "误拒" in reasons:
+            return "gate_false_reject"
+        return "model_refusal"
+    if any(
+        k in reasons
+        for k in (
+            "numeric_only_violated",
+            "json_schema",
+            "multi_field_incomplete",
+            "multi_field_duplicate",
+            "strict_output_format",
+            "too_long_for_contract",
+            "contract_misjudge",
+            "contract_",
+        )
+    ) or (record_source_is_fallback(rec) and "contract" in reasons):
+        return "contract_misjudge"
+    if format_error or any(
+        k in reasons
+        for k in (
+            "invalid_json",
+            "finalizer_invalid_json",
+            "finalizer_schema",
+            "finalizer_answer_not_string",
+            "format_error",
+            "format_error_or_malformed",
+            "malformed",
+            "empty answer",
+            "空正文",
+        )
+    ):
+        return "format_error"
+    if any(k in reasons for k in ("evidence_conflict", "contradict", "conflict", "证据矛盾", "矛盾")):
+        return "evidence_conflict"
+    if category == "web" or any(
+        k in reasons
+        for k in (
+            "retrieval",
+            "no_results",
+            "not_found",
+            "coverage",
+            "web_fetch",
+            "web_search",
+            "search",
+            "fetch",
+            "network",
+            "blocked",
+            "missing_evidence",
+            "no_evidence",
+            "not enough evidence",
+        )
+    ):
+        return "retrieval_miss"
+    return "wrong_answer"
+
+
+def record_source_is_fallback(rec: Dict[str, Any]) -> bool:
+    return str(rec.get("contract_source") or "").lower() in {"fallback", "heuristic", "default"}
+
+
+def normalize_records(
+    raw_records: List[Dict[str, Any]],
+    answers: Dict[str, Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    normalized: List[Dict[str, Any]] = []
+    for idx, rec in enumerate(raw_records):
+        rid = str(rec.get("id") or rec.get("task_id") or rec.get("case_id") or f"rec_{idx+1}")
+        category = str(rec.get("category") or rec.get("type") or rec.get("task_type") or rec.get("family") or "unknown").lower()
+        answer = rec.get("answer")
+        if answer is None:
+            answer = rec.get("agent_answer", rec.get("output", rec.get("model_answer", "")))
+        answer = str(answer or "").strip()
+
+        spec: Optional[Dict[str, Any]] = None
+        ans_map_entry = answers.get(rid) or answers.get(rid.split("_")[0] if "_" in rid else rid)
+        if ans_map_entry:
+            spec = dict(ans_map_entry)
+        else:
+            exp = rec.get("expected")
+            if isinstance(exp, dict) and exp:
+                spec = dict(exp)
+                if "answer" in spec and "grader" not in spec:
+                    spec["grader"] = str(rec.get("grader") or "exact")
+            elif rec.get("truth") is not None or rec.get("expected_answer") is not None:
+                spec = {
+                    "answer": rec.get("truth", rec.get("expected_answer")),
+                    "grader": str(rec.get("match_type") or rec.get("grader") or "exact"),
+                    "accept": rec.get("accept") or rec.get("accept_answers"),
+                    "tolerance": rec.get("tolerance"),
+                }
+                spec = {k: v for k, v in spec.items() if v is not None}
+
+        graded_ok, fields_correct, fields_total = grade_record(answer, spec)
+        success_flag = rec.get("ok")
+        if isinstance(success_flag, str):
+            success_flag = success_flag.lower() in ("true", "pass", "passed", "ok", "1")
+        if success_flag is None:
+            for key in ("correct", "passed", "success"):
+                if isinstance(rec.get(key), bool):
+                    success_flag = rec[key]
+                    break
+        success = bool(success_flag) if isinstance(success_flag, bool) else bool(graded_ok)
+        if spec is None:
+            fields_total = 1
+            fields_correct = 1 if success else 0
+
+        refused = is_refusal(answer)
+        timeout, format_error = _record_health(rec)
+        failure = None if success else _classify_failure(
+            rec, answer, refused, success, format_error, timeout, category
+        )
+        # A refusal is a false refusal only when the expected spec exists and
+        # does not allow a refusal answer.
+        allow_refusal = bool(spec and spec.get("allow_refusal"))
+        false_refusal = bool(refused and spec is not None and not allow_refusal)
+        if spec is None:
+            # In replay reports, a refusal that failed an expectation is a
+            # false refusal unless the expectation explicitly allowed it.
+            false_refusal = bool(refused and not success and not allow_refusal)
+
+        rounds: Optional[float] = None
+        for key in ("rounds", "research_rounds", "steps"):
+            v = rec.get(key)
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                rounds = float(v)
+                break
+        model_calls: Optional[float] = None
+        for key in ("model_calls", "llm_calls_count"):
+            v = rec.get(key)
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                model_calls = float(v)
+                break
+        if rounds is None and model_calls is not None:
+            rounds = float(max(0, int(model_calls) - 1))
+
+        contract_calls: Optional[float] = None
+        for key in ("contract_calls", "contract_model_calls"):
+            v = rec.get(key)
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                contract_calls = float(v)
+                break
+        if contract_calls is None and isinstance(rec.get("llm_calls"), list):
+            contract_calls = float(sum(
+                1 for call in rec["llm_calls"]
+                if isinstance(call, dict) and str(call.get("phase") or "") == "contract"
+            ))
+
+        tokens: Optional[float] = None
+        for key in ("tokens", "total_tokens", "tokens_used"):
+            v = rec.get(key)
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                tokens = float(v)
+                break
+        if tokens is None:
+            usage = rec.get("usage")
+            if isinstance(usage, dict):
+                total = usage.get("total_tokens")
+                if total is None and (usage.get("prompt_tokens") or usage.get("completion_tokens")):
+                    total = (usage.get("prompt_tokens") or 0) + (usage.get("completion_tokens") or 0)
+                if isinstance(total, (int, float)):
+                    tokens = float(total)
+        if tokens is None and isinstance(rec.get("llm_summary"), dict):
+            ls = rec["llm_summary"]
+            total = ls.get("total_tokens")
+            if total is None and (ls.get("provider_prompt_tokens") or ls.get("provider_completion_tokens")):
+                total = (ls.get("provider_prompt_tokens") or 0) + (ls.get("provider_completion_tokens") or 0)
+            if isinstance(total, (int, float)):
+                tokens = float(total)
+
+        normalized.append({
+            "id": rid,
+            "category": category,
+            "success": success,
+            "fields_correct": fields_correct,
+            "fields_total": fields_total,
+            "refused": refused,
+            "false_refusal": false_refusal,
+            "failure": failure,
+            "timeout": timeout,
+            "format_error": format_error,
+            "rounds": rounds,
+            "model_calls": model_calls,
+            "contract_calls": contract_calls,
+            "tokens": tokens,
+            "has_spec": spec is not None,
+            "allow_refusal": allow_refusal,
+        })
+    return normalized
+
+
+def compute_metrics(records: List[Dict[str, Any]]) -> Dict[str, Any]:
+    n = len(records)
+    if n == 0:
+        return {"n": 0, "primary": {}, "health": {}, "failure_categories": {k: 0 for k in FAILURE_ORDER}}
+    successes = sum(1 for r in records if r["success"])
+    fields_total = sum(r["fields_total"] for r in records)
+    fields_correct = sum(r["fields_correct"] for r in records)
+    refusals = sum(1 for r in records if r["refused"])
+    false_refusals = sum(1 for r in records if r["false_refusal"])
+    # denominator for false-refusal rate: all tasks that expected a real answer
+    expected_answer_tasks = sum(
+        1 for r in records if not r.get("allow_refusal")
+    )
+    if expected_answer_tasks == 0:
+        expected_answer_tasks = n
+    rounds_vals = [r["rounds"] for r in records if isinstance(r["rounds"], (int, float))]
+    tokens_vals = [r["tokens"] for r in records if isinstance(r["tokens"], (int, float))]
+    contract_vals = [r["contract_calls"] for r in records if isinstance(r["contract_calls"], (int, float))]
+    model_call_vals = [r["model_calls"] for r in records if isinstance(r["model_calls"], (int, float))]
+    contract_total = int(sum(contract_vals)) if contract_vals else 0
+    contract_tasks = sum(1 for v in contract_vals if v > 0)
+    model_calls_total = int(sum(model_call_vals)) if model_call_vals else 0
+    failure_counts = {k: 0 for k in FAILURE_ORDER}
+    for r in records:
+        if not r["success"] and r["failure"] in failure_counts:
+            failure_counts[r["failure"]] += 1
+        elif not r["success"]:
+            failure_counts["wrong_answer"] += 1
+    timeout_count = sum(1 for r in records if r["timeout"])
+    format_error_count = sum(1 for r in records if r["format_error"])
+    crash_count = sum(1 for r in records if r.get("crash"))
+    return {
+        "n": n,
+        "primary": {
+            "task_success_rate": round(successes / n, 4),
+            "task_successes": successes,
+            "field_accuracy": round(fields_correct / fields_total, 4) if fields_total else 0.0,
+            "fields_correct": fields_correct,
+            "fields_total": fields_total,
+            "refusal_rate": round(refusals / n, 4),
+            "refusals": refusals,
+            "false_refusal_rate": round(false_refusals / expected_answer_tasks, 4),
+            "false_refusals": false_refusals,
+            "expected_answer_tasks": expected_answer_tasks,
+            "avg_rounds": round(sum(rounds_vals) / len(rounds_vals), 3) if rounds_vals else None,
+            "contract_model_calls": contract_total,
+            "tasks_with_contract_model_call": contract_tasks,
+            "contract_call_task_ratio": round(contract_tasks / n, 4),
+            "contract_call_model_share": round(contract_total / model_calls_total, 4) if model_calls_total else None,
+            "total_tokens": int(sum(tokens_vals)) if tokens_vals else None,
+            "avg_tokens": round(sum(tokens_vals) / len(tokens_vals), 1) if tokens_vals else None,
+        },
+        "health": {
+            "timeouts": timeout_count,
+            "format_errors": format_error_count,
+            "crashes": crash_count,
+            "ok": timeout_count == 0 and format_error_count == 0 and crash_count == 0,
+        },
+        "failure_categories": failure_counts,
+        "failure_labels_zh": {k: FAILURE_LABELS[k] for k in FAILURE_ORDER},
+    }
+
+
+def format_markdown(metrics: Dict[str, Any]) -> str:
+    p = metrics.get("primary") or {}
+    h = metrics.get("health") or {}
+    f = metrics.get("failure_categories") or {}
+    lines = [
+        f"## Metrics (n={metrics.get('n', 0)})",
+        "",
+        "### Primary metrics",
+        "| 指标 | 值 |",
+        "|---|---|",
+        f"| 任务成功率 | {p.get('task_success_rate', 0) * 100:.1f}% ({p.get('task_successes', 0)}/{metrics.get('n', 0)}) |",
+        f"| 字段级准确率 | {p.get('field_accuracy', 0) * 100:.1f}% ({p.get('fields_correct', 0)}/{p.get('fields_total', 0)}) |",
+        f"| 拒答率 | {p.get('refusal_rate', 0) * 100:.1f}% ({p.get('refusals', 0)}) |",
+        f"| 误拒率 | {p.get('false_refusal_rate', 0) * 100:.1f}% ({p.get('false_refusals', 0)}/{p.get('expected_answer_tasks', 0)}) |",
+        f"| 平均轮次 | {p.get('avg_rounds') if p.get('avg_rounds') is not None else 'n/a'} |",
+        f"| Contract 模型调用次数 | {p.get('contract_model_calls', 0)} |",
+        f"| Contract 调用任务占比 | {p.get('contract_call_task_ratio', 0) * 100:.1f}% ({p.get('tasks_with_contract_model_call', 0)}/{metrics.get('n', 0)}) |",
+        f"| Contract 调用占模型调用比 | {(p.get('contract_call_model_share') * 100):.1f}% |" if p.get("contract_call_model_share") is not None else "| Contract 调用占模型调用比 | n/a |",
+        f"| Token（总计 / 平均） | {p.get('total_tokens') if p.get('total_tokens') is not None else 'n/a'} / {p.get('avg_tokens') if p.get('avg_tokens') is not None else 'n/a'} |",
+        "",
+        "### Health (secondary, not a quality score)",
+        "| 指标 | 值 |",
+        "|---|---|",
+        f"| 超时 | {h.get('timeouts', 0)} |",
+        f"| 格式错误 | {h.get('format_errors', 0)} |",
+        f"| 进程异常 | {h.get('crashes', 0)} |",
+        f"| Health 状态 | {'OK' if h.get('ok') else 'ATTENTION'} |",
+        "",
+        "### Failure taxonomy (8 classes)",
+        "| 类别 | 数量 |",
+        "|---|---:|",
+    ]
+    for key in FAILURE_ORDER:
+        lines.append(f"| {FAILURE_LABELS[key]} ({key}) | {f.get(key, 0)} |")
+    return "\n".join(lines)
+
+
+def verify_manifest_dir(directory: Path) -> Dict[str, Any]:
+    """Verify a frozen eval directory's sha256 hashes and counts against its manifest."""
+    directory = Path(directory)
+    manifest_path = directory / "manifest.json"
+    result: Dict[str, Any] = {
+        "directory": str(directory),
+        "ok": False,
+        "name": None,
+        "version": None,
+        "files": {},
+        "errors": [],
+    }
+    if not manifest_path.exists():
+        result["errors"].append(f"missing manifest: {manifest_path}")
+        return result
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        result["errors"].append(f"invalid manifest JSON: {exc}")
+        return result
+    result["name"] = manifest.get("name")
+    result["version"] = manifest.get("version")
+    expected_hashes = manifest.get("sha256") or {}
+    for rel in (manifest.get("tasks_file") or "tasks.jsonl", manifest.get("answers_file") or "answers.jsonl"):
+        path = directory / str(rel)
+        if not path.exists():
+            result["files"][rel] = {"ok": False, "reason": "missing"}
+            result["errors"].append(f"{rel}: missing")
+            continue
+        actual = hashlib.sha256(path.read_bytes()).hexdigest()
+        expected = str(expected_hashes.get(rel) or "")
+        match = bool(expected) and actual == expected
+        result["files"][rel] = {"ok": match, "expected": expected, "actual": actual}
+        if not match:
+            result["errors"].append(f"{rel}: sha256 mismatch")
+    counts = manifest.get("counts") or {}
+    total = manifest.get("total")
+    counts_ok = bool(counts) and (total is None or sum(int(v) for v in counts.values()) == int(total))
+    result["counts_ok"] = counts_ok
+    if not counts_ok:
+        result["errors"].append("counts/total mismatch")
+    # If tasks exist and category counts are declared, check actual category counts too.
+    tasks_path = directory / str(manifest.get("tasks_file") or "tasks.jsonl")
+    if counts and tasks_path.exists():
+        try:
+            actual_counts: Dict[str, int] = {}
+            for line in tasks_path.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                cat = str(json.loads(line).get("category") or "")
+                actual_counts[cat] = actual_counts.get(cat, 0) + 1
+            if {k: int(v) for k, v in counts.items()} != actual_counts:
+                counts_ok = False
+                result["counts_ok"] = False
+                result["actual_counts"] = actual_counts
+                result["errors"].append("category counts do not match tasks.jsonl")
+        except Exception as exc:
+            result["errors"].append(f"failed to count tasks: {exc}")
+    result["ok"] = bool(not result["errors"]) and counts_ok
+    return result
+
+
+def verify_manifests(evals_root: Path) -> Dict[str, Any]:
+    evals_root = Path(evals_root)
+    dirs = [evals_root / "heldout", evals_root / "ood"]
+    reports = [verify_manifest_dir(d) for d in dirs]
+    return {"ok": all(r.get("ok") for r in reports), "manifests": reports}
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="Report primary metrics + health + 8-class failure taxonomy.")
+    parser.add_argument("--input", "-i", nargs="+", default=None, help="Report JSON, result.json, run dir, or JSONL.")
+    parser.add_argument("--answers", "-a", default="", help="Optional answers.jsonl keyed by task id.")
+    parser.add_argument("--answers-path", default="", help="Alias for --answers.")
+    parser.add_argument("--out", "-o", default="", help="Write metrics JSON to this path.")
+    parser.add_argument("--json", action="store_true", help="Print JSON instead of markdown.")
+    parser.add_argument("--verify-manifests", action="store_true", help="Verify evals/heldout and evals/ood manifest sha256/counts and exit.")
+    parser.add_argument("--evals-root", default="evals", help="Root containing heldout/ and ood/ manifests (default: evals).")
+    args = parser.parse_args(argv)
+
+    if args.verify_manifests:
+        report = verify_manifests(Path(args.evals_root).expanduser())
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        if not args.input:
+            return 0 if report.get("ok") else 1
+
+    if not args.input:
+        parser.error("the following arguments are required: --input (unless --verify-manifests is used)")
+
+    inputs = [Path(p).expanduser() for p in args.input]
+    missing = [str(p) for p in inputs if not p.exists()]
+    if missing:
+        print(f"input not found: {missing}", file=sys.stderr)
+        return 2
+    ans_path = args.answers or args.answers_path
+    answers = _load_answers(Path(ans_path) if ans_path else None)
+    raw = load_records(inputs)
+    if not raw:
+        print("no records found in inputs", file=sys.stderr)
+        return 2
+    normalized = normalize_records(raw, answers)
+    metrics = compute_metrics(normalized)
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(metrics, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if args.json:
+        print(json.dumps(metrics, ensure_ascii=False, indent=2))
+    else:
+        print(format_markdown(metrics))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

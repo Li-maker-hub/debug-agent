@@ -1,0 +1,102 @@
+"""Tests for scripts/report_metrics.py primary metrics and failure taxonomy."""
+
+import sys
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import report_metrics as rm  # noqa: E402
+
+
+class ReportMetricsTests(unittest.TestCase):
+    def test_grade_numeric_exact_regex_and_fields(self):
+        self.assertTrue(rm.grade_field("1,234.5", {"answer": "1234.5", "grader": "numeric", "tolerance": 0.01}))
+        self.assertFalse(rm.grade_field("1235", {"answer": "1234.5", "grader": "numeric", "tolerance": 0.01}))
+        self.assertTrue(rm.grade_field("HTTP Caching", {"answer": "HTTP Caching", "grader": "exact"}))
+        self.assertFalse(rm.grade_field("http caching", {"answer": "HTTP Caching", "grader": "exact"}))
+        self.assertTrue(rm.grade_field("year=1972", {"regex": r"1972"}))
+        ok, correct, total = rm.grade_record(
+            "alpha;wrong", {"fields": [{"answer": "alpha"}, {"answer": "beta"}]}
+        )
+        self.assertFalse(ok)
+        self.assertEqual((correct, total), (1, 2))
+
+    def test_eight_failure_classes_and_false_refusal_rate(self):
+        raw = [
+            {"id": "ok", "category": "reasoning", "agent_answer": "4", "truth": "4"},
+            {"id": "f1", "category": "web", "agent_answer": "wrong", "truth": "right"},
+            {"id": "f2", "category": "reasoning", "agent_answer": "wrong", "truth": "right",
+             "reason": "evidence_conflict"},
+            {"id": "f3", "category": "reasoning", "agent_answer": "wrong", "truth": "right",
+             "checks": {"hb_result_valid": False}},
+            {"id": "f4", "category": "reasoning", "agent_answer": "无法确定", "truth": "right",
+             "gate": {"ok": False, "used_fallback": True}},
+            {"id": "f5", "category": "reasoning", "agent_answer": "", "truth": "right", "timed_out": True},
+            {"id": "f6", "category": "reasoning", "agent_answer": "wrong", "truth": "right"},
+            {"id": "f7", "category": "reasoning", "agent_answer": "wrong", "truth": "right",
+             "reason": "numeric_only_violated"},
+            {"id": "f8", "category": "reasoning", "agent_answer": "无法确定", "truth": "right"},
+        ]
+        records = rm.normalize_records(raw, {})
+        metrics = rm.compute_metrics(records)
+        self.assertEqual(metrics["n"], 9)
+        self.assertEqual(metrics["primary"]["task_successes"], 1)
+        self.assertEqual(metrics["primary"]["false_refusals"], 2)
+        self.assertAlmostEqual(metrics["primary"]["false_refusal_rate"], 2 / 9, places=4)
+        self.assertEqual(
+            sum(metrics["failure_categories"].values()),
+            8,
+        )
+        for key in rm.FAILURE_ORDER:
+            self.assertEqual(metrics["failure_categories"][key], 1, key)
+        self.assertTrue(metrics["health"]["ok"] is False)
+        self.assertEqual(metrics["health"]["timeouts"], 1)
+        self.assertEqual(metrics["health"]["format_errors"], 1)
+
+    def test_health_is_separate_from_primary(self):
+        raw = [
+            {"id": "p", "category": "code", "agent_answer": "7", "truth": "7", "rounds": 2,
+             "model_calls": 3, "contract_calls": 1, "tokens": 100},
+            {"id": "q", "category": "code", "agent_answer": "8", "truth": "8", "rounds": 1,
+             "model_calls": 1, "contract_calls": 0, "tokens": 50},
+        ]
+        metrics = rm.compute_metrics(rm.normalize_records(raw, {}))
+        self.assertEqual(metrics["primary"]["task_success_rate"], 1.0)
+        self.assertEqual(metrics["primary"]["avg_rounds"], 1.5)
+        self.assertEqual(metrics["primary"]["total_tokens"], 150)
+        self.assertEqual(metrics["primary"]["contract_model_calls"], 1)
+        self.assertEqual(metrics["primary"]["tasks_with_contract_model_call"], 1)
+        self.assertEqual(metrics["primary"]["contract_call_task_ratio"], 0.5)
+        self.assertEqual(metrics["primary"]["contract_call_model_share"], 0.25)
+        self.assertTrue(metrics["health"]["ok"])
+        self.assertIn("Health", rm.format_markdown(metrics))
+        self.assertIn("Contract 模型调用次数", rm.format_markdown(metrics))
+
+    def test_verify_manifests_hashes_and_counts(self):
+        report = rm.verify_manifests(REPO_ROOT / "evals")
+        self.assertTrue(report["ok"], report)
+        by_name = {m["name"]: m for m in report["manifests"]}
+        self.assertEqual(by_name["heldout-v2"]["version"], "2.0.0")
+        self.assertTrue(by_name["heldout-v2"]["counts_ok"])
+        self.assertTrue(by_name["ood-v1"]["ok"])
+
+        import json, tempfile
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            (d / "tasks.jsonl").write_text('{"id":"a","category":"web"}\n', encoding="utf-8")
+            (d / "answers.jsonl").write_text('{"id":"a"}\n', encoding="utf-8")
+            (d / "manifest.json").write_text(json.dumps({
+                "name": "bad", "version": "0", "counts": {"web": 1}, "total": 1,
+                "sha256": {"tasks.jsonl": "0" * 64, "answers.jsonl": "0" * 64},
+            }), encoding="utf-8")
+            bad = rm.verify_manifest_dir(d)
+            self.assertFalse(bad["ok"])
+            self.assertTrue(any("sha256 mismatch" in e for e in bad["errors"]))
+
+
+if __name__ == "__main__":
+    unittest.main()
