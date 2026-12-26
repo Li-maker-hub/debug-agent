@@ -106,6 +106,9 @@ class ContractConfidenceTests(unittest.TestCase):
             "Return the result in JSON.": "json_format",
             "Format: name | score": "format_template",
             "Output exactly `ALPHA BRAVO`.": "format_template",
+            "Respond with the field names: alpha, bravo.": "multi_field_distribution",
+            "Respond with the result in JSON.": "json_format",
+            "Respond with exactly three fields: alpha | bravo | charlie.": "format_template",
             "Output only a summary of the findings.": "only_output_ambiguous",
             "Answer only the final conclusion.": "only_output_ambiguous",
         }
@@ -113,6 +116,17 @@ class ContractConfidenceTests(unittest.TestCase):
             needs_model, signals = contract_needs_model(prompt)
             self.assertTrue(needs_model, prompt)
             self.assertIn(expected_signal, signals, prompt)
+
+        for prompt in (
+            "Respond with only the number.",
+            "Answer only the number.",
+            "Reply with only the integer.",
+        ):
+            contract = derive_output_contract(prompt)
+            needs_model, signals = contract_needs_model(prompt, contract)
+            self.assertFalse(needs_model, prompt)
+            self.assertEqual(signals, [], prompt)
+            self.assertTrue(contract.numeric_only, prompt)
 
     def test_english_pure_single_value_output_only_uses_fallback(self):
         for prompt in (

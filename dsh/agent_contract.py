@@ -167,7 +167,9 @@ def derive_output_contract(prompt: str) -> OutputContract:
         r"(?:只|仅|请)\s*(?:输出|返回|回复|给出|填写).{0,4}(?:数字|数值|整数|小数)"
         r"|(?:只|仅)(?:要|给|填)(?:数字|数值)"
         r"|only\s+(?:return|output|give|respond with)?\s*(?:the\s*)?"
-        r"(?:number|numeric value|digits?|integer)",
+        r"(?:number|numeric value|digits?|integer)"
+        r"|\b(?:output|answer|return|respond(?:\s+with)?|reply(?:\s+with)?)\s+only\s+"
+        r"(?:the\s*)?(?:number|numeric value|digits?|integer)\b",
         numeric_source, re.I,
     ))
     # An explicit request to output a non-numeric object (password, string,
@@ -213,6 +215,7 @@ def derive_output_contract(prompt: str) -> OutputContract:
         r"|答案只要"
         r"|only\s+(?:output|return|give|respond with|answer)\b"
         r"|\b(?:output|answer|respond|reply|return)\s+(?:only|exactly)\b"
+        r"|\brespond\s+with\s+(?:only|exactly)\b"
         r"|no\s+explanation|do not explain|just\s+(?:the\s+)?answer|answer only",
         p, re.I,
     ))
@@ -442,7 +445,13 @@ def contract_needs_model(
         instruction_text, re.I,
     ):
         signals.append("json_format")
-    if re.search(r"分别|各自|依次", instruction_text):
+    if re.search(
+        r"分别|各自|依次"
+        r"|\bfield\s+names?\b|\b(?:key|column)\s+names?\b"
+        r"|\brespond\s+with\s+(?:the\s+)?(?:following\s+)?fields?\b"
+        r"|\breturn\s+(?:all\s+)?(?:the\s+)?fields?\b",
+        instruction_text, re.I,
+    ):
         signals.append("multi_field_distribution")
     # A shape token (HH:MM / YYYY-MM-DD) or a pure numeric-only single value
     # already tells the fallback all it needs; only unresolved format prose or
