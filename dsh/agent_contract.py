@@ -97,6 +97,67 @@ def is_numeric_like(text: str) -> bool:
     return bool(_NUMERIC_LIKE_RE.fullmatch(s))
 
 
+_ARROW_SEP_RE = re.compile(r"→|⇒|->|=>")
+_ARROW_PAIR_RE = re.compile(r"^\s*[^→>]{0,60}?(?:→|⇒|->|=>)\s*(.+)$")
+_ARROW_FORMAT_HINT_RE = re.compile(
+    r"(?:输出格式|格式为|格式是|中间用.{0,12}(?:箭头|→|->|⇒).{0,12}连接|"
+    r"用.{0,12}(?:箭头|→|->|⇒).{0,12}(?:连接|分隔|隔开)|"
+    r"output format|separat\w*.{0,24}(?:arrow|→|->)|arrow.{0,24}separat)",
+    re.I,
+)
+
+
+def prompt_requires_arrow_output(prompt: str) -> bool:
+    """True when the task explicitly asks for an arrow-separated output format."""
+    p = str(prompt or "")
+    if not _ARROW_SEP_RE.search(p):
+        return False
+    return bool(_ARROW_FORMAT_HINT_RE.search(p))
+
+
+def is_arrow_numeric_like(text: str) -> bool:
+    """True for a single-line arrow chain whose every segment is numeric-like."""
+    raw = str(text or "").strip()
+    if not raw or "\n" in raw or "\r" in raw:
+        return False
+    parts = [p.strip() for p in _ARROW_SEP_RE.split(raw)]
+    if len(parts) < 2:
+        return False
+    return all(part and is_numeric_like(part) for part in parts)
+
+
+def normalize_arrow_numeric_answer(
+    text: str,
+    contract: Optional[OutputContract] = None,
+    prompt: str = "",
+) -> Tuple[str, bool]:
+    """Normalize an arrow-style numeric candidate to its right-most numeric part.
+
+    Only applies to ``numeric_only`` contracts and single-line candidates of
+    the form ``<prefix><arrow><value>`` (multiple arrows take the last part).
+    The right side must pass ``is_numeric_like``; arbitrary prose like ``a→b``
+    is returned unchanged.  When the prompt explicitly requires an
+    arrow-separated output format (e.g. "原值→更正后数值") and the whole chain
+    is numeric-like, the candidate is preserved unchanged.
+    """
+    raw = str(text or "").strip()
+    if contract is None or not contract.numeric_only:
+        return text, False
+    if not raw or "\n" in raw or "\r" in raw:
+        return text, False
+    if prompt_requires_arrow_output(prompt) and is_arrow_numeric_like(raw):
+        return text, False
+    match = _ARROW_PAIR_RE.match(raw)
+    if not match:
+        return text, False
+    right = match.group(1).strip()
+    parts = [p.strip() for p in _ARROW_SEP_RE.split(right)]
+    candidate = parts[-1] if parts else ""
+    if candidate and is_numeric_like(candidate) and candidate != raw:
+        return candidate, True
+    return text, False
+
+
 def _extract_format_shape(prompt: str) -> str:
     m = _FORMAT_SHAPE_RE.search(str(prompt or ""))
     return m.group(1) if m else ""
@@ -1206,7 +1267,11 @@ def validate_answer(
             ):
                 warnings.append("multi_field_unverified")
     if contract.numeric_only and text:
-        if not is_numeric_like(text):
+        arrow_format_ok = bool(
+            prompt_requires_arrow_output(prompt_for_contract)
+            and is_arrow_numeric_like(text)
+        )
+        if not is_numeric_like(text) and not arrow_format_ok:
             reasons.append("numeric_only_violated")
     if contract.json_only and text:
         reasons.extend(validate_json_schema(text, prompt_for_contract))

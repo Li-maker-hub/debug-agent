@@ -363,6 +363,11 @@ python run_real_eval.py --tasks evals/hard/tasks.jsonl --answers evals/hard/answ
 - **成本（G4 vs G1）**：总 Token **+11.94%**（+134,910）、平均耗时 **+36.7%**、wall **+20.0%**；G2 单独 Plan 平均 Token +20.6%、平均耗时 +26.7%。
 - **结论（如实）**：G4 相对 G1 仅 **+1 题（+2.38pt）**，存在单次采样波动（默认配置 run `20261226_224425` 为 38/42，G1 为 39/42）；当前 hard-v1 上 **Plan/Verify 架构增益未稳定显现**。G2 +1、G3 -2（新增 `h_f03` 失败）、G4 +1；Verifier 在 G3/G4 全部 pass/invalid，`corrected_used=0`。不把该 +1 题当作能力提升宣传。
 
+**P0-B 箭头式数值归一与 h_k07 核查**：
+- `dsh/agent_contract.py` 增加 `prompt_requires_arrow_output` / `is_arrow_numeric_like` / `normalize_arrow_numeric_answer`，`dsh/loop.py` 在 `_submit_gate` 对 `numeric_only` 候选先归一（`甲->3.5`→`3.5`、`x=>1,234`→`1,234`，多箭头取最后段），原候选保留、`gate_report.arrow_numeric_normalized=true`。若题面明确要求箭头输出格式（如 `h_w05` 题面写“输出格式为‘原值→更正后数值’…只输出这一项”，冻结答案为 `172→156`），保留箭头数值对并由 `numeric_only` 校验接受（`arrow_format_required=true`），避免机械取右侧得到 `156` 与冻结答案冲突。
+- `h_w05 --only` 复跑 run `hard_runs/20261226_231824`：1/1 通过、答案 `172→156`、`gate.ok=true`。
+- `h_k07` 题面要求“大写，单词间单个空格”，baseline 输出 `NORTHGATE` 属模型格式错误；不改 grader/answers。
+
 **耗时口径提醒**：以上均为本地快代理成绩，**本地快代理 4.97s/题（复跑 3.83s/题）不可外推到线上**
 （线上单轮约 17s；P0-3 已加 60s 剩余预算安全阀，纯格式题不再触发契约模型调用，
 但线上总耗时与超时率需在线上代理实测）。

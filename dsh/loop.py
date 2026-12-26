@@ -18,9 +18,12 @@ from .agent_contract import (
     contract_needs_model,
     derive_output_contract,
     evidence_supports_uncertainty,
+    is_arrow_numeric_like,
     is_numeric_like,
+    normalize_arrow_numeric_answer,
     parse_finalizer_output,
     parse_model_contract_response,
+    prompt_requires_arrow_output,
     task_requires_tool,
     validate_answer,
     validate_finalizer_payload,
@@ -1260,6 +1263,31 @@ class AgentLoop:
     ) -> Dict[str, Any]:
         st = self.state
         payload = payload or {}
+        original_candidate = str(candidate or "")
+        arrow_normalized = False
+        arrow_format_required = bool(
+            st.contract.numeric_only and prompt_requires_arrow_output(st.prompt)
+        )
+        # P0-B: numeric-only gate previously rejected arrow-style candidates
+        # such as "172→156" / "甲->3.5". Normalize generic arrow answers to
+        # their right-most numeric value before validation; when the prompt
+        # itself explicitly requires an arrow-separated output format, keep
+        # the required pair intact instead of stripping half of it.
+        if st.contract.numeric_only and candidate and not fallback_abstain:
+            normalized_candidate, arrow_normalized = normalize_arrow_numeric_answer(
+                str(candidate), st.contract, st.prompt,
+            )
+            if arrow_normalized:
+                candidate = normalized_candidate
+                st.answer = candidate
+                st.finalization_stats["arrow_numeric_normalized"] = True
+                if original_candidate:
+                    st.memory.add_candidate(
+                        original_candidate[:100], "candidate", "arrow_numeric_original",
+                    )
+                if isinstance(payload, dict) and payload.get("structured"):
+                    payload = dict(payload)
+                    payload["answer"] = candidate
         if payload.get("structured"):
             # Structured finalizer path: validate only deterministic facts --
             # JSON schema/types, non-empty answer, evidence IDs that exist in
@@ -1275,7 +1303,8 @@ class AgentLoop:
                 reasons.append("no_verified_tool_round")
             contract = st.contract
             if contract.numeric_only and candidate and not is_numeric_like(candidate):
-                reasons.append("numeric_only_violated")
+                if not (arrow_format_required and is_arrow_numeric_like(candidate)):
+                    reasons.append("numeric_only_violated")
             if contract.json_only and candidate:
                 reasons.extend(validate_json_schema(candidate, st.prompt))
             reasons = list(dict.fromkeys(reasons))
@@ -1343,6 +1372,9 @@ class AgentLoop:
             gate_res["warnings"] = warnings
             gate_res["gate_notes"] = notes
             log(f"extra gate checks failed reasons={extra_reasons} notes={notes}")
+        gate_res["_submitted_candidate"] = candidate
+        gate_res["arrow_numeric_normalized"] = bool(arrow_normalized)
+        gate_res["arrow_format_required"] = bool(arrow_format_required)
         return gate_res
 
     def _record_rejected_candidate(
@@ -1371,8 +1403,9 @@ class AgentLoop:
         st.memory.add_candidate(direct_candidate[:100], "candidate", "research direct answer")
         direct_gate = self._submit_gate(direct_candidate)
         if direct_gate.get("ok"):
-            st.answer = direct_candidate
-            st.memory.add_candidate(direct_candidate[:100], "accepted", "direct answer passed gate")
+            st.answer = str(direct_gate.get("_submitted_candidate") or direct_candidate)
+            st.memory.add_candidate(direct_candidate[:100], "candidate", "research direct answer")
+            st.memory.add_candidate(st.answer[:100], "accepted", "direct answer passed gate")
             log(f"direct answer reused chars={len(st.answer)}")
             if direct_gate.get("warnings"):
                 log(f"direct answer soft warnings={direct_gate.get('warnings')}")
@@ -1609,7 +1642,7 @@ class AgentLoop:
             if not st.answer:
                 cand_gate = self._submit_gate(computed_candidate)
                 if cand_gate.get("ok"):
-                    st.answer = computed_candidate
+                    st.answer = str(cand_gate.get("_submitted_candidate") or computed_candidate)
                     st.finalizer_payload = {}
                     st.finalization_stats["finalizer_override"] = True
                     log("finalizer_override used tool-backed candidate after empty finalizer")
@@ -1636,7 +1669,7 @@ class AgentLoop:
             if computed_candidate:
                 cand_gate = self._submit_gate(computed_candidate)
                 if cand_gate.get("ok"):
-                    st.answer = computed_candidate
+                    st.answer = str(cand_gate.get("_submitted_candidate") or computed_candidate)
                     st.finalizer_payload = {}
                     st.finalization_stats["finalizer_override"] = True
                     log("finalizer_override used tool-backed candidate without finalizer")
@@ -2000,7 +2033,7 @@ class AgentLoop:
                     info["rejected_reasons"] = ["abstention_would_replace_concrete"]
                     log("final gate retry rejected: would replace concrete answer with abstention")
                 elif retry_gate.get("ok"):
-                    st.answer = retry_answer
+                    st.answer = str(retry_gate.get("_submitted_candidate") or retry_answer)
                     st.finalizer_payload = retry_payload
                     final_gate = retry_gate
                     st.finalization_stats["gate_retry_accepted"] = True
@@ -2045,7 +2078,7 @@ class AgentLoop:
             ):
                 alt_gate = self._submit_gate(alt)
                 if alt_gate.get("ok"):
-                    st.answer = alt
+                    st.answer = str(alt_gate.get("_submitted_candidate") or alt)
                     st.finalizer_payload = {}
                     final_gate = alt_gate
                     log("final gate fallback used last content")
@@ -2125,6 +2158,11 @@ class AgentLoop:
             "structured_finalizer": bool(final_gate.get("structured_finalizer")),
             "evidence_ids": list(final_gate.get("evidence_ids") or []),
             "unsupported_fields": list(final_gate.get("unsupported_fields") or []),
+            "arrow_numeric_normalized": bool(
+                final_gate.get("arrow_numeric_normalized")
+                or st.finalization_stats.get("arrow_numeric_normalized")
+            ),
+            "arrow_format_required": bool(final_gate.get("arrow_format_required")),
             "candidate_conflicts": list(st.gate_report.get("candidate_conflicts") or []),
             "rejected_candidates": list(st.gate_report.get("rejected_candidates") or []),
             "verify": dict(st.verify_report or {}),

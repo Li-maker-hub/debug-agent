@@ -233,6 +233,14 @@ hard-v1 冻结卷（42 题）上按 `HB_SAMPLES=1 HB_MODEL_ROUTING=0` 实跑四�
 - **成本（全开 G4 vs baseline G1）**：总 Token **+11.94%**（+134,910），平均耗时 **+36.7%**，wall **+20.0%**；Plan 单独 G2 平均 Token +20.6%、平均耗时 +26.7%。
 - **结论（如实）**：G4 相对 G1 仅 **+1 题（+2.38pt）**，含单次采样波动（同卷默认基线 `20261226_224425` 为 38/42，G1 为 39/42），当前 hard-v1 上 **Plan/Verify 架构增益未稳定显现**；G2 单独 Plan +1 题，G3 单独 Verify+Reflection 反而 -2 题（新增 `h_f03` 失败），全开 40/42。Verifier 在 G3/G4 全部为 pass/invalid、`corrected_used=0`，抓错能力待 P0-C 离线诊断与 prompt 加固验证。`evals/heldout/`、`evals/ood/`、`evals/hard/` 未修改。
 
+### Phase 2 收尾：箭头式数值归一与案面核查（P0-B，2026-12-26）
+
+- **通用归一**：`dsh/agent_contract.py` 新增 `prompt_requires_arrow_output` / `is_arrow_numeric_like` / `normalize_arrow_numeric_answer`，在 `numeric_only` 契约校验前把 `"原值甲->3.5"` 这类箭头式候选取最后一段右侧（`3.5`），原候选保留在 memory candidates，`gate_report.arrow_numeric_normalized=true`；普通文本/非数值右侧不变。
+- **题面明确要求箭头输出时的例外**：`h_w05` 题面写明“输出格式为‘原值→更正后数值’…只输出这一项”，冻结 `answers.jsonl` 期望答案就是 `172→156`。若按通用规则机械取右侧会得到 `156`，反而与题面/grader 不符；因此通用规则检测到题面明确要求箭头格式且整串为箭头数值对时保留原串，并在 `validate_answer` 的 `numeric_only` 校验中接受该数值链（`gate_report.arrow_format_required=true`、`arrow_numeric_normalized=false`）。这是对任务书字面“取右侧”指令的必要口径收窄，依据是冻结题面与期望答案，不涉及题号特判。
+- **h_w05 `--only` 复跑**（baseline 开关 `HB_PLAN=0 HB_VERIFY=0 HB_REFLECTION=0 HB_SAMPLES=1 HB_MODEL_ROUTING=0`，run `evals/hard_runs/20261226_231824`）：1/1 通过，答案 `172→156`，`gate.ok=true`，`gate_report.arrow_format_required=true`。
+- **h_k07 题面核查**：题面明确要求“输出解密后的英文短语（大写，**单词间单个空格**）”，baseline 模型输出 `NORTHGATE` 属模型输出格式错误；**不改 grader/answers**，仅记录。
+- **单测**：`tests/test_phase2_fixes.py` 5 条（通用样例 `10→20`→`20`、`甲->3.5`→`3.5`、`x=>1,234`→`1,234`、非数值/无箭头不变、题面要求箭头保留）。
+
 ## Known limitations
 
 - strict 沙箱（AST/正则黑名单 + 进程内 audit hook）只用于防误操作，**不是安全边界**；真正隔离需要容器或受限用户。
