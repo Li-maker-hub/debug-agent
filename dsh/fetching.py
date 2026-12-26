@@ -1,0 +1,1266 @@
+"""Search, fetch, link extraction and crawl services (FetchService)."""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import html as html_lib
+import io
+import json
+import re
+import time
+import xml.etree.ElementTree as ET
+import zipfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urljoin, urlparse
+
+import requests
+from bs4 import BeautifulSoup, NavigableString
+
+from .config import (
+    MAX_FETCH_CHARS,
+    MAX_SEARCH_QUERIES,
+    MAX_TOOL_RESULT_CHARS,
+    log,
+)
+from .net import (
+    HTML_HEADERS_MOBILE,
+    HTML_HEADERS_PC,
+    PC_UA,
+    _html_image_variants_hint,
+    date_span_hint,
+    decode_bytes,
+    extract_client_redirect,
+    is_archive_mirror,
+    is_private_host,
+    registrable_host,
+    safe_filename_from_url,
+)
+from .providers import (
+    baidu_search,
+    bing_search,
+    plugin_search_jobs,
+    so360_search,
+    toutiao_search,
+    wikipedia_search,
+)
+from .sandbox import run_jobs_bounded
+from .textutil import (
+    _extract_urls_from_text,
+    _is_pagination_link,
+    _parse_fetch_receipt,
+    _url_seen_key,
+    canonical_url,
+    clean_inline,
+    content_tokens,
+    relevance_score,
+)
+
+class FetchService:
+    """Web search/fetch/crawl service bound to a ToolExecutor owner."""
+
+    def __init__(self, owner: Any) -> None:
+        self.owner = owner
+
+    def is_seen_url(self, url: str) -> bool:
+        return _url_seen_key(url) in self.owner.seen_urls
+
+    def _provider_available(self, name: str) -> bool:
+        state = self.owner.provider_health.get(name) or {}
+        return float(state.get("cooldown_until") or 0.0) <= time.time()
+
+    def _note_provider_result(self, name: str, ok: bool) -> None:
+        state = self.owner.provider_health.setdefault(name, {
+            "success": 0, "failure": 0, "consecutive_failures": 0, "cooldown_until": 0.0,
+        })
+        state["last_ok"] = bool(ok)
+        state["last_at"] = round(time.time(), 3)
+        if ok:
+            state["success"] = int(state.get("success") or 0) + 1
+            state["consecutive_failures"] = 0
+            state["cooldown_until"] = 0.0
+        else:
+            state["failure"] = int(state.get("failure") or 0) + 1
+            state["consecutive_failures"] = int(state.get("consecutive_failures") or 0) + 1
+            if state["consecutive_failures"] >= 2:
+                state["cooldown_until"] = time.time() + self.owner.provider_cooldown_seconds
+
+    # ----------------------------- search -----------------------------
+    def web_search(self, args: Dict[str, Any]) -> str:
+        queries: List[str] = []
+        if isinstance(args.get("queries"), list):
+            queries.extend(str(q).strip() for q in args["queries"] if str(q).strip())
+        if args.get("query"):
+            queries.insert(0, str(args["query"]).strip())
+        # unique, cap
+        queries = list(dict.fromkeys(q for q in queries if q))[:MAX_SEARCH_QUERIES]
+        if not queries:
+            return "ERROR: web_search requires a non-empty 'query' or 'queries' list."
+        max_results = int(args.get("max_results") or 6)
+        max_results = max(4, min(10, max_results))
+
+        all_out_parts: List[str] = []
+        pending: List[str] = []
+        for q in queries:
+            if q in self.owner.search_cache:
+                all_out_parts.append(self.owner.search_cache[q])
+            else:
+                pending.append(q)
+
+
+        if pending:
+            with ThreadPoolExecutor(max_workers=min(MAX_SEARCH_QUERIES, len(pending))) as ex:
+                futs = {ex.submit(self._run_search_query, q, max_results): q for q in pending}
+                got: Dict[str, str] = {}
+                for fut in as_completed(futs):
+                    q, text = fut.result()
+                    got[q] = text
+                    self.owner.search_cache[q] = text
+                for q in pending:
+                    all_out_parts.append(got.get(q, f"Query: {q}\n(search failed)"))
+        return "\n\n".join(all_out_parts)[:12000]
+
+    def _run_search_query(self, q: str, max_results: int) -> Tuple[str, str]:
+        # Chinese queries: Baidu mobile (strong local snippets) + SearXNG
+        # (global index) + Bing RSS. English/other queries: SearXNG plugin
+        # first (real English/global results), then Bing RSS; Baidu is only
+        # a fallback because it often returns dictionary/translation noise.
+        cjk = bool(re.search(r"[\u4e00-\u9fff]", q))
+        plugins = plugin_search_jobs(q, max_results + 2, timeout_cap=9.0)
+        if cjk:
+            primary = [
+                ("baidu", lambda: baidu_search(q, max_results, timeout=7.0)),
+                *plugins,
+                ("bing", lambda: bing_search(q, max_results, timeout=5.0)),
+            ]
+            order = [name for name, _ in primary]
+        else:
+            primary = [
+                *plugins,
+                ("bing", lambda: bing_search(q, max_results, timeout=5.5)),
+            ]
+            order = [name for name, _ in primary]
+        skipped = [name for name, _ in primary if not self._provider_available(name)]
+        if skipped:
+            log(f"provider cooldown skipped={skipped}")
+        primary = [(name, fn) for name, fn in primary if self._provider_available(name)]
+        order = [name for name, _ in primary]
+        got: Dict[str, List[Dict[str, str]]] = {}
+        # Hard wall-clock cap: one slow/blocked provider must not stretch
+        # the whole search round (e.g. captcha pages or hung connections).
+        primary_budget = 10.5 if cjk else 11.5
+        got = run_jobs_bounded(primary, timeout=primary_budget)
+        for name in order:
+            self._note_provider_result(name, bool(got.get(name)))
+        merged: List[Dict[str, str]] = []
+        seen = set()
+
+        def add_results(items: List[Dict[str, str]]) -> None:
+            for src in items:
+                canon = canonical_url(src.get("url", "")) or src.get("url", "")
+                if not canon or canon in seen:
+                    continue
+                seen.add(canon)
+                merged.append(src)
+
+        for name in order:
+            add_results(got.get(name, []))
+        # Round 2 fallbacks run concurrently with short timeouts so a
+        # blocked provider can never stall the whole search round.
+        # Also trigger when the primary results are numerous but lexically
+        # unrelated to the query (common for Chinese how/why questions).
+        q_units = content_tokens(q)
+        need_hits = 2 if len(q_units) >= 2 else 1
+        quality_hits = sum(
+            1 for src in merged
+            if relevance_score(q, src.get("title", ""), src.get("snippet", "")) >= need_hits
+        )
+        need_fallback = len(merged) < 4 or (bool(q_units) and quality_hits < 2)
+        if need_fallback:
+            if cjk:
+                fb = [
+                    ("toutiao", lambda: toutiao_search(q, max_results, timeout=4.5)),
+                    ("so360", lambda: so360_search(q, max_results, timeout=4.5)),
+                    ("wikipedia", lambda: wikipedia_search(q, 4, timeout=3.0)),
+                ]
+            elif len(merged) == 0:
+                fb = [
+                    ("baidu", lambda: baidu_search(q, max_results, timeout=4.5)),
+                    ("wikipedia", lambda: wikipedia_search(q, 4, timeout=3.0)),
+                ]
+            else:
+                fb = []
+            fb = [(name, fn) for name, fn in fb if self._provider_available(name)]
+            try:
+                fb_jobs = fb
+                for fname, res2 in run_jobs_bounded(fb_jobs, timeout=5.2).items():
+                    self._note_provider_result(fname, bool(res2))
+                    add_results(res2 or [])
+            except Exception:
+                pass
+        if cjk and q_units:
+            # Keep the best lexical matches near the top while preserving
+            # provider order among ties.
+            merged.sort(
+                key=lambda src: relevance_score(q, src.get("title", ""), src.get("snippet", "")),
+                reverse=True,
+            )
+        merged = merged[: max_results]
+        if not merged:
+            text = f"Query: {q}\n(no results from available search providers)"
+        else:
+            rows = [f"Query: {q}"]
+            for idx, src in enumerate(merged, 1):
+                rows.append(
+                    f"[{idx}] {src.get('title', '')}\n"
+                    f"URL: {src.get('url', '')}\n"
+                    f"Snippet: {src.get('snippet', '')}"
+                )
+            text = "\n".join(rows)
+        return q, text[:4200]
+
+    # ----------------------------- fetch -----------------------------
+    def _read_response(
+        self, url: str, timeout: float = 12.0,
+        post_data: Optional[Any] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Fetch a URL with redirect handling, optional POST data/headers and
+        a persistent Session (cookies survive across web_fetch calls)."""
+        req_headers = dict(HTML_HEADERS_PC)
+        req_headers["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/*,*/*;q=0.8"
+        if any(dom in url for dom in ("baidu.com", "zhihu.com", "weixin.", "toutiao.com", "docin.com")):
+            req_headers = dict(HTML_HEADERS_MOBILE)
+        if re.search(r"\.(?:png|jpe?g|webp|gif|bmp)(?:$|\?)", url, re.I):
+            req_headers["Referer"] = f"{urlparse(url).scheme}://{urlparse(url).netloc}/"
+        if headers:
+            for k, v in dict(headers).items():
+                if str(k).strip() and v is not None:
+                    req_headers[str(k).strip()] = str(v)
+        session = self.owner.session
+        current = url
+        method = "POST" if post_data is not None else "GET"
+        data = post_data
+        try:
+            r = None
+            for _ in range(6):
+                if is_private_host(current):
+                    return {"status": 0, "final_url": current, "content_type": "", "raw": b"",
+                            "error": "private/local URL blocked"}
+                if method == "POST":
+                    r = session.post(
+                        current, data=data, headers=req_headers, timeout=(3.0, min(15.0, timeout)),
+                        allow_redirects=False, stream=True,
+                    )
+                else:
+                    r = session.get(
+                        current, headers=req_headers, timeout=(3.0, min(15.0, timeout)),
+                        allow_redirects=False, stream=True,
+                    )
+                if r.status_code in (301, 302, 303, 307, 308):
+                    location = r.headers.get("location") or ""
+                    r.close()
+                    if not location:
+                        break
+                    if method == "POST" and r.status_code in (301, 302, 303):
+                        method = "GET"
+                        data = None
+                    current = urljoin(current, location)
+                    continue
+                break
+            if r is None:
+                return {"status": 0, "final_url": current, "content_type": "", "raw": b"", "error": "no response"}
+            try:
+                chunks = []
+                total = 0
+                max_bytes = 12 * 1024 * 1024
+                for chunk in r.iter_content(64 * 1024):
+                    if not chunk:
+                        continue
+                    chunks.append(chunk)
+                    total += len(chunk)
+                    if total >= max_bytes:
+                        break
+                raw = b"".join(chunks)
+                return {
+                    "status": r.status_code,
+                    "final_url": r.url,
+                    "content_type": (r.headers.get("content-type") or "").lower(),
+                    "raw": raw,
+                }
+            finally:
+                r.close()
+        except Exception:
+            # Do not close the persistent session here; only the per-request
+            # response is closed above. Connection errors propagate to caller.
+            raise
+
+    def _save_download(self, url: str, raw: bytes, ext: str) -> str:
+        try:
+            self.owner.downloads.mkdir(parents=True, exist_ok=True)
+            path = self.owner.downloads / safe_filename_from_url(url, ext)
+            path.write_bytes(raw)
+            return str(path.relative_to(self.owner.root)).replace("\\", "/")
+        except Exception as exc:
+            log(f"save download failed: {type(exc).__name__}: {exc}")
+            return ""
+
+    @staticmethod
+    def _extract_pdf(raw: bytes) -> str:
+        try:
+            import pymupdf  # type: ignore
+
+            doc = pymupdf.open(stream=raw, filetype="pdf")
+            try:
+                pages = []
+                for i, page in enumerate(doc):
+                    txt = page.get_text() or ""
+                    pages.append(f"\n--- page {i + 1} ---\n{txt}")
+                    if i >= 39:
+                        break
+                text = "\n".join(pages)
+                if text.strip():
+                    return text
+            finally:
+                doc.close()
+        except Exception as exc:
+            log(f"pymupdf extract failed: {type(exc).__name__}: {exc}")
+        try:
+            from pypdf import PdfReader  # type: ignore
+
+            reader = PdfReader(io.BytesIO(raw))
+            return "\n".join((p.extract_text() or "") for p in reader.pages[:40])
+        except Exception as exc:
+            log(f"pypdf extract failed: {type(exc).__name__}: {exc}")
+            return ""
+
+    @staticmethod
+    def _table_to_lines(soup: BeautifulSoup, max_rows: int = 120, max_cols: int = 30) -> int:
+        tables = soup.find_all("table")
+        count = 0
+        for table in tables:
+            rows = table.find_all("tr")
+            if not rows:
+                continue
+            lines = []
+            total_rows = len(rows)
+            for tr in rows[:max_rows]:
+                cells = tr.find_all(["th", "td"])
+                vals = [clean_inline(c.get_text(" ", strip=True)).replace("|", "/") for c in cells[:max_cols]]
+                if any(vals):
+                    lines.append(" | ".join(vals))
+            if not lines:
+                continue
+            note = f"[TABLE {count + 1} ({total_rows} rows, showing {min(total_rows, max_rows)}; {len(rows[0].find_all(['th','td']))} columns)]"
+            block = "\n" + note + "\n" + "\n".join(lines) + f"\n[/TABLE {count + 1}]\n"
+            table.replace_with(NavigableString(block))
+            count += 1
+        return count
+
+    @staticmethod
+    def _html_to_text(html_text: str) -> Tuple[str, str, int]:
+        soup = BeautifulSoup(html_text or "", "lxml")
+        title = ""
+        if soup.title:
+            title = clean_inline(soup.title.get_text(" ", strip=True))
+        for tag in soup(["script", "style", "noscript", "svg", "canvas", "iframe", "form", "nav", "footer", "header", "aside", "button", "select", "input"]):
+            tag.decompose()
+        table_count = FetchService._table_to_lines(soup)
+        candidates = []
+        selectors = ["main", "article", "[role=main]", "#content", ".content", ".main-content", ".article", ".post", ".entry-content", ".markdown-body"]
+        for sel in selectors:
+            for node in soup.select(sel):
+                txt = clean_inline(node.get_text("\n", strip=True))
+                if len(txt) > 200:
+                    candidates.append(txt)
+        body_txt = clean_inline(soup.get_text("\n", strip=True)) if soup.body else clean_inline(soup.get_text("\n", strip=True))
+        main_txt = max(candidates, key=len) if candidates and len(max(candidates, key=len)) >= min(len(body_txt), 400) else body_txt
+        # Preserve headings that live outside the selected main container.
+        if title and title not in main_txt[:300]:
+            main_txt = f"Title: {title}\n{main_txt}"
+        return title, main_txt, table_count
+
+    @staticmethod
+    def _html_image_urls(html_text: str, base_url: str, limit: int = 8) -> List[str]:
+        """List likely content images on a page so the agent can fetch/OCR them."""
+        soup = BeautifulSoup(html_text or "", "lxml")
+        raw_urls: List[str] = []
+        for tag in soup.find_all(["img", "source"]):
+            attrs = tag.attrs or {}
+            try:
+                w = int(str(attrs.get("width") or "0").strip().rstrip("px") or 0)
+                h = int(str(attrs.get("height") or "0").strip().rstrip("px") or 0)
+            except Exception:
+                w = h = 0
+            if 0 < w <= 64 and 0 < h <= 64:
+                continue
+            for attr in ("src", "data-src", "data-original", "data-url", "data-lazy-src", "data-actualsrc", "srcset"):
+                val = tag.get(attr)
+                if isinstance(val, list):
+                    val = val[0] if val else ""
+                if not val:
+                    continue
+                val = str(val).strip()
+                if attr == "srcset":
+                    val = val.split(",")[0].strip().split(" ")[0]
+                if val:
+                    raw_urls.append(val)
+        for meta in soup.find_all("meta"):
+            prop = str(meta.get("property") or meta.get("name") or "").lower()
+            if prop in ("og:image", "twitter:image") and meta.get("content"):
+                raw_urls.append(str(meta.get("content")))
+        out: List[str] = []
+        bad_bits = (
+            "avatar", "logo", "favicon", "sprite", "emoji", "qrcode", "default/",
+            "crop.", "1x1", "spacer", "pixel.gif", "/icon", "icon_", "_icon",
+        )
+        for raw in raw_urls:
+            raw = html_lib.unescape(str(raw).strip()).strip("\"'")
+            if not raw or raw.startswith("data:"):
+                continue
+            if raw.startswith("//"):
+                raw = "https:" + raw
+            full = urljoin(base_url, raw)
+            if not re.match(r"^https?://", full, re.I):
+                continue
+            low = full.lower()
+            if any(b in low for b in bad_bits):
+                continue
+            if low.split("?")[0].endswith(".svg"):
+                continue
+            if not re.search(r"\.(?:png|jpe?g|webp|bmp|gif)(?:$|[?#])", low) and not any(
+                k in low for k in ("image", "img", "photo", "pic", "sinaimg", "cdn")
+            ):
+                continue
+            if full not in out:
+                out.append(full)
+            if len(out) >= limit:
+                break
+        return out
+
+    @staticmethod
+    def _filter_focus(text: str, focus: str, max_chars: int) -> str:
+        if not focus:
+            return text[:max_chars]
+        terms = [t.lower() for t in re.split(r"[\s,;|]+", focus) if len(t.strip()) >= 2][:12]
+        if not terms:
+            return text[:max_chars]
+        # Keep chunks: paragraph-ish lines/sections.
+        chunks = re.split(r"\n+", text)
+        if len(chunks) < 5:
+            chunks = re.split(r"(?<=[.!?。！？])\s+", text)
+        matched: List[str] = []
+        for c in chunks:
+            low = c.lower()
+            hits = sum(1 for t in terms if t in low)
+            if hits:
+                matched.append(c)
+        head = text[: min(1400, max_chars)]
+        focus_txt = "\n".join(matched)
+        if not focus_txt:
+            return head
+        combined = f"[first part]\n{head}\n\n[matches for: {', '.join(terms)}]\n{focus_txt}"
+        return combined[:max_chars]
+
+    @staticmethod
+    def _csv_preview(text: str, focus: str, max_rows: int = 120) -> Tuple[str, int]:
+        sample = text[:20000]
+        delimiter = "\t" if sample.count("\t") > sample.count(",") else ","
+        try:
+            rows = list(csv.reader(io.StringIO(text), delimiter=delimiter))
+        except Exception:
+            return text[:4000], 0
+        if not rows:
+            return "", 0
+        header = rows[0]
+        body = rows[1:]
+        total = len(body)
+        terms = [t.lower() for t in re.split(r"\s+", (focus or "").lower()) if len(t) >= 2][:10]
+        if terms:
+            filtered = [r for r in body if any(t in " ".join(r).lower() for t in terms)]
+            shown = filtered[:max_rows]
+            note = f"[CSV/TSV: {total} data rows, {len(header)} columns; filtered by {terms}: {len(filtered)} matches]"
+        else:
+            shown = body[:max_rows]
+            note = f"[CSV/TSV: {total} data rows, {len(header)} columns]"
+        lines = [note, " | ".join(header)]
+        for r in shown:
+            lines.append(" | ".join(str(x).replace("\n", " ")[:300] for x in r[:40]))
+        return "\n".join(lines), total
+
+    @staticmethod
+    def _xlsx_preview(raw: bytes, focus: str = "", max_rows: int = 100) -> str:
+        try:
+            zf = zipfile.ZipFile(io.BytesIO(raw))
+        except Exception:
+            return ""
+        shared: List[str] = []
+        try:
+            if "xl/sharedStrings.xml" in zf.namelist():
+                root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+                for si in root:
+                    texts = [t.text or "" for t in si.iter() if t.tag.endswith("}t") or t.tag == "t"]
+                    shared.append("".join(texts))
+        except Exception:
+            shared = []
+        # map relationships
+        rels: Dict[str, str] = {}
+        try:
+            rel_root = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+            for rel in rel_root:
+                rid = rel.attrib.get("Id") or ""
+                target = rel.attrib.get("Target") or ""
+                if target.startswith("/"):
+                    target = target.lstrip("/")
+                elif not target.startswith("xl/"):
+                    target = "xl/" + target
+                rels[rid] = target
+        except Exception:
+            pass
+        sheets: List[Tuple[str, str]] = []
+        try:
+            wb = ET.fromstring(zf.read("xl/workbook.xml"))
+            for sh in wb.iter():
+                if sh.tag.endswith("}sheet") or sh.tag == "sheet":
+                    name = sh.attrib.get("name") or "Sheet"
+                    rid = next((v for k, v in sh.attrib.items() if k.endswith("}id") or k == "r:id"), "")
+                    target = rels.get(rid, "")
+                    if target and target in zf.namelist():
+                        sheets.append((name, target))
+        except Exception:
+            pass
+        if not sheets:
+            for name in sorted(n for n in zf.namelist() if re.match(r"xl/worksheets/sheet\d+\.xml$", n)):
+                sheets.append((name.split("/")[-1], name))
+        terms = [t.lower() for t in re.split(r"\s+", (focus or "").lower()) if len(t) >= 2][:10]
+        out_parts: List[str] = []
+        for sheet_name, path in sheets[:5]:
+            try:
+                root = ET.fromstring(zf.read(path))
+            except Exception:
+                continue
+            rows_out: List[str] = []
+            total_rows = 0
+            for row in root.iter():
+                if not (row.tag.endswith("}row") or row.tag == "row"):
+                    continue
+                total_rows += 1
+                vals: Dict[int, str] = {}
+                for c in row:
+                    if not (c.tag.endswith("}c") or c.tag == "c"):
+                        continue
+                    ref = c.attrib.get("r") or ""
+                    m = re.match(r"([A-Z]+)", ref)
+                    col = 0
+                    if m:
+                        for ch in m.group(1):
+                            col = col * 26 + (ord(ch) - 64)
+                    val = ""
+                    cell_type = c.attrib.get("t") or ""
+                    v_el = None
+                    is_el = None
+                    for child in c:
+                        if child.tag.endswith("}v") or child.tag == "v":
+                            v_el = child
+                        elif child.tag.endswith("}is") or child.tag == "is":
+                            is_el = child
+                    if cell_type == "s" and v_el is not None and v_el.text:
+                        try:
+                            val = shared[int(v_el.text)]
+                        except Exception:
+                            val = v_el.text or ""
+                    elif cell_type == "inlineStr" and is_el is not None:
+                        val = "".join(t.text or "" for t in is_el.iter() if t.tag.endswith("}t") or t.tag == "t")
+                    elif v_el is not None:
+                        val = v_el.text or ""
+                    vals[col - 1 if col > 0 else len(vals)] = clean_inline(val)
+                line = " | ".join(vals.get(i, "") for i in range(max(vals) + 1 if vals else 0))
+                if line.strip():
+                    rows_out.append(line)
+            if terms:
+                matched = [ln for ln in rows_out if any(t in ln.lower() for t in terms)]
+                shown = matched[:max_rows] if matched else rows_out[:max_rows]
+                note = f"[SHEET: {sheet_name} | {total_rows} rows | filtered {len(matched)} matches]"
+            else:
+                shown = rows_out[:max_rows]
+                note = f"[SHEET: {sheet_name} | {total_rows} rows | showing {min(len(rows_out), max_rows)}]"
+            out_parts.append(note + "\n" + "\n".join(shown))
+        return "\n\n".join(out_parts)
+
+    def _fetch_with_retries(
+        self, url: str, focus: str, max_chars: int, cache_key: Any,
+        read_kwargs: Dict[str, Any],
+    ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+        """Read URL with one transient retry; return (resp, early_output)."""
+        try:
+            resp = None
+            last_exc: Optional[Exception] = None
+            for attempt in range(2):
+                try:
+                    resp = self.owner._read_response(url, **read_kwargs)
+                    last_exc = None
+                    break
+                except Exception as exc:
+                    last_exc = exc
+                    msg = str(exc).lower()
+                    transient = (
+                        isinstance(exc, (requests.exceptions.Timeout, requests.exceptions.ConnectionError))
+                        or "timed out" in msg or "connection" in msg or "reset" in msg
+                    )
+                    if attempt == 0 and transient:
+                        time.sleep(0.35)
+                        continue
+                    break
+            if last_exc is not None:
+                raise last_exc
+            assert resp is not None
+            return resp, None
+        except Exception as exc:
+            text_exc = str(exc).lower()
+            timed_out = isinstance(exc, requests.exceptions.Timeout) or "timed out" in text_exc
+            if timed_out and is_archive_mirror(url):
+                self.owner.mirror_timeout_until = time.time() + 180
+            # Do NOT cache transient read/connection failures and do NOT mark
+            # a host dead after a timeout: in multi-URL fetches the host is
+            # clearly alive, and the model/user may legitimately retry later.
+            # One quick reader-proxy fallback for blocked/JS pages (not for timeouts).
+            if not timed_out and not isinstance(exc, requests.exceptions.ConnectionError):
+                try:
+                    jina_url = "https://r.jina.ai/" + url
+                    rr = requests.get(jina_url, headers={"User-Agent": PC_UA, "Accept": "text/plain"}, timeout=(2.5, 7.0))
+                    if rr.status_code == 200 and len(rr.text.strip()) > 150:
+                        txt = f"URL: {url}\n[via reader fallback]\n\n{rr.text.strip()}"
+                        txt = self._filter_focus(txt, focus, max_chars)
+                        out = txt[:max_chars]
+                        self.owner.fetch_cache[cache_key] = out
+                        return None, out
+                except Exception:
+                    pass
+            return None, f"FETCH FAILED for {url}: {type(exc).__name__}: {str(exc)[:200]}"
+
+    def _follow_client_redirects(
+        self, resp: Dict[str, Any], url: str,
+    ) -> Tuple[Dict[str, Any], List[str]]:
+        # Follow tiny 200 HTML shells that redirect via JS/meta-refresh (max 2
+        # same-site hops). This is different from an HTTP redirect chain already
+        # handled inside _read_response.
+        client_redirects: List[str] = []
+        for _hop in range(2):
+            if resp.get("status") != 200:
+                break
+            ctype_try = str(resp.get("content_type") or "").lower()
+            if "html" not in ctype_try and "text" not in ctype_try:
+                break
+            try:
+                html_try = decode_bytes(resp.get("raw") or b"", ctype_try)
+            except Exception:
+                break
+            target = extract_client_redirect(html_try, str(resp.get("final_url") or url))
+            if not target or target in client_redirects:
+                break
+            if registrable_host(target) != registrable_host(url):
+                break
+            client_redirects.append(target)
+            try:
+                resp = self.owner._read_response(target, timeout=12.0)
+            except Exception as exc:
+                log(f"client redirect fetch failed: {type(exc).__name__}: {exc}")
+                break
+        return resp, client_redirects
+
+    def _check_fetch_status(
+        self, resp: Dict[str, Any], url: str, host_key: str,
+        client_redirects: List[str], cache_key: Any,
+    ) -> Optional[str]:
+        """Handle HTTP errors / homepage login walls; return early output if any."""
+        status = resp["status"]
+        final_url = resp["final_url"]
+        if status >= 400:
+            if status in (401, 403, 412, 429, 451):
+                self.owner.dead_hosts[host_key] = time.time() + 180
+            elif status >= 500:
+                self.owner._host_failure_counts[host_key] = self.owner._host_failure_counts.get(host_key, 0) + 1
+                if self.owner._host_failure_counts[host_key] >= 2:
+                    self.owner.dead_hosts[host_key] = time.time() + 180
+            out = f"HTTP {status} for {final_url}\n(blocked/not found; try another source or search result)"
+            if client_redirects:
+                out += "\n(client redirect: " + " -> ".join(client_redirects) + ")"
+            self.owner.fetch_cache[cache_key] = out
+            return out
+        self.owner._host_failure_counts[host_key] = 0
+        if host_key in self.owner.dead_hosts:
+            self.owner.dead_hosts.pop(host_key, None)
+        _tc = getattr(self, "_host_timeout_counts", None)
+        if isinstance(_tc, dict) and host_key in _tc:
+            _tc[host_key] = 0
+        req_path = urlparse(url).path.strip("/")
+        fin_path = urlparse(final_url).path.strip("/")
+        if req_path and not fin_path:
+            # Requested a specific page but landed on the site homepage — usually
+            # a login wall / anti-bot redirect. Don't waste more rounds here.
+            self.owner.dead_hosts[host_key] = time.time() + 180
+            out = (
+                f"FETCH BLOCKED for {url}: redirected to homepage ({final_url}) — likely login wall or "
+                "anti-bot redirect. Do not retry this domain; use another source, a cached mirror, or "
+                "search exact phrases/IDs and read snippets."
+            )
+            self.owner.fetch_cache[cache_key] = out
+            return out
+        return None
+
+    def _render_fetch_content(
+        self, header: str, final_url: str, ctype: str, raw: bytes,
+        focus: str, max_chars: int, low_url: str, host_key: str,
+    ) -> str:
+        """Render the fetched payload (image/PDF/XLSX/CSV/JSON/text/HTML)."""
+        is_pdf = ("pdf" in ctype) or low_url.split("?")[0].endswith(".pdf") or raw[:5] == b"%PDF-"
+        is_xlsx = ("spreadsheet" in ctype or "excel" in ctype) or low_url.split("?")[0].endswith((".xlsx", ".xlsm"))
+        is_csv = ("csv" in ctype) or low_url.split("?")[0].endswith((".csv", ".tsv"))
+        is_json = ("json" in ctype) or low_url.split("?")[0].endswith(".json")
+        is_zip = raw[:4] == b"PK\x03\x04" and low_url.split("?")[0].endswith(".zip")
+        img_exts = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff")
+        is_image = ctype.startswith("image/") or low_url.split("?")[0].endswith(img_exts)
+        try:
+            if is_image:
+                ext = ".jpg" if "jpeg" in ctype else (".png" if "png" in ctype else (".webp" if "webp" in ctype else ".img"))
+                saved = self._save_download(final_url, raw, ext)
+                dims = ""
+                try:
+                    from PIL import Image  # type: ignore
+                    import io as _io
+                    with Image.open(_io.BytesIO(raw)) as im:
+                        dims = f"{im.width}x{im.height}"
+                except Exception:
+                    pass
+                header += f"Content-Type: {ctype or 'image'}\n"
+                if saved:
+                    header += f"Saved: {saved}\n"
+                if dims:
+                    header += f"Image size: {dims}\n"
+                out = (
+                    header
+                    + "\n(Image binary saved, not shown as text. Inspect it with run_python: "
+                    + "`import ocr; print(ocr.ocr_image('<saved path>'))` for screenshot text, "
+                    + "`import chart; print(chart.analyze_chart('<saved path>'))` for line charts, "
+                    + "or PIL/numpy pixel analysis for custom chart/curve checks.)"
+                )
+            elif is_pdf:
+                text = self._extract_pdf(raw)
+                saved = self._save_download(final_url, raw, ".pdf")
+                if saved:
+                    header += f"Saved: {saved}\n"
+                if not text.strip():
+                    out = header + "(PDF had no extractable text; it may be scanned.)"
+                else:
+                    out = header + "\n" + self._filter_focus(text, focus, max_chars)
+            elif is_xlsx or is_zip:
+                text = self._xlsx_preview(raw, focus=focus)
+                saved = self._save_download(final_url, raw, ".xlsx")
+                if saved:
+                    header += f"Saved: {saved}\n"
+                if text:
+                    out = header + "\n" + text[:max_chars]
+                else:
+                    saved_html = self._save_download(final_url, raw, ".bin")
+                    out = header + f"(Unsupported binary file; saved at {saved_html or 'n/a'})"
+            elif is_csv:
+                text = decode_bytes(raw, ctype)
+                saved = self._save_download(final_url, raw, ".csv")
+                if saved:
+                    header += f"Saved: {saved}\n"
+                preview, _ = self._csv_preview(text, focus)
+                out = header + "\n" + preview[:max_chars]
+            elif is_json:
+                text = decode_bytes(raw, ctype)
+                try:
+                    obj = json.loads(text)
+                    pretty = json.dumps(obj, ensure_ascii=False, indent=1)
+                except Exception:
+                    pretty = text
+                saved = self._save_download(final_url, raw, ".json")
+                if saved:
+                    header += f"Saved: {saved}\n"
+                out = header + "\n" + self._filter_focus(pretty, focus, max_chars)
+            else:
+                out = self._render_text_or_html(header, final_url, ctype, raw, focus, max_chars, host_key)
+        except Exception as exc:
+            out = header + f"(extract failed: {type(exc).__name__}: {str(exc)[:200]})"
+        return out
+
+    def _render_text_or_html(
+        self, header: str, final_url: str, ctype: str, raw: bytes,
+        focus: str, max_chars: int, host_key: str,
+    ) -> str:
+        html_text = decode_bytes(raw, ctype)
+        if "html" not in ctype and "<html" not in html_text[:1000].lower() and "<body" not in html_text[:1000].lower():
+            # Preserve the exact plain-text content (including blank
+            # lines/whitespace) so returned length and counts match
+            # the saved file; clean_inline is only for HTML text.
+            text = html_text
+            # Save the complete plain-text response so long files can
+            # be counted/parsed with run_python instead of relying on
+            # the truncated display preview.
+            saved = self._save_download(final_url, raw, ".txt")
+            if saved:
+                header += f"Saved: {saved}\n"
+            header += f"Full length: {len(html_text)} chars\n"
+            return header + "\n" + self._filter_focus(text, focus, max_chars)
+        title, main_text, table_count = self._html_to_text(html_text)
+        header += f"Title: {title}\n"
+        header += f"Full length: {len(html_text)} chars\n"
+        # Save HTML for optional Python parsing (tables, links,
+        # embedded JSON such as ytInitialData / __NEXT_DATA__).
+        saved = self._save_download(final_url, raw, ".html")
+        if saved:
+            header += f"Saved: {saved}\n"
+        img_urls = self._html_image_urls(html_text, final_url)
+        if img_urls:
+            header += f"Image URLs ({len(img_urls)}): " + " | ".join(img_urls) + "\n"
+            header += "(Fetch an image URL with web_fetch to download it, then inspect with run_python OCR/PIL.)\n"
+            header += _html_image_variants_hint()
+        if table_count > 0:
+            header += f"(tables on page: {table_count})\n"
+        span_hint = date_span_hint(main_text)
+        if span_hint:
+            header += span_hint
+        body = main_text
+        visible_body = re.sub(r"\s+", "", body)
+        visible_len = len(visible_body)
+        page_hash = hashlib.sha1(visible_body.encode("utf-8", "replace")).hexdigest()
+        if visible_len < 220:
+            header += "(page text is very short; likely JS-rendered or blocked. If the saved HTML contains embedded data such as var data/__NEXT_DATA__/ytInitialData/window.__INITIAL_STATE__/application/ld+json, parse the Saved file with run_python.)\n"
+            first_url = self.owner._seen_short_pages.get(page_hash)
+            if first_url and first_url != final_url:
+                header += (
+                    f"(identical short/JS-shell HTML was already fetched at {first_url}; "
+                    "stop fetching more pages on this template/domain — go to search snippets, "
+                    "an alternate source, or report unavailable.)\n"
+                )
+                self.owner.dead_hosts[host_key] = time.time() + 180
+            else:
+                self.owner._seen_short_pages[page_hash] = final_url
+        return header + "\n" + self._filter_focus(body, focus, max_chars)
+
+    def fetch_one(
+        self, url: str, focus: str = "", max_chars: int = MAX_FETCH_CHARS,
+        post_data: Optional[Any] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> str:
+        url = html_lib.unescape((url or "").strip())
+        if url.startswith("//"):
+            url = "https:" + url
+        if not re.match(r"^https?://", url):
+            return f"ERROR: invalid URL: {url[:120]}"
+        if is_private_host(url):
+            return "ERROR: private/local URLs are not allowed."
+        max_chars = max(1500, min(200000, int(max_chars or MAX_FETCH_CHARS)))
+        post_key = json.dumps(post_data, sort_keys=True, ensure_ascii=False) if post_data is not None else ""
+        headers_key = json.dumps(headers or {}, sort_keys=True, ensure_ascii=False) if headers else ""
+        cache_key = (url, focus, max_chars, post_key, headers_key)
+        if cache_key in self.owner.fetch_cache:
+            return self.owner.fetch_cache[cache_key]
+        host_key = registrable_host(url)
+        if self.owner.dead_hosts.get(host_key, 0) > time.time():
+            out = (
+                f"FETCH SKIPPED for {url}: domain {host_key} already timed out/was blocked in this task. "
+                "Do not retry this site; use another source or a search snippet."
+            )
+            self.owner.fetch_cache[cache_key] = out
+            return out
+        if self.owner.mirror_timeout_until > time.time() and is_archive_mirror(url):
+            out = (
+                f"FETCH SKIPPED for {url}: an archive/mirror copy already timed out in this task. "
+                "Do not try another archive host; use search snippets or another independent source."
+            )
+            self.owner.fetch_cache[cache_key] = out
+            return out
+        read_kwargs: Dict[str, Any] = {"timeout": 14.0}
+        if post_data is not None:
+            read_kwargs["post_data"] = post_data
+        if headers:
+            read_kwargs["headers"] = headers
+        resp, early_out = self._fetch_with_retries(url, focus, max_chars, cache_key, read_kwargs)
+        if early_out is not None:
+            return early_out
+        assert resp is not None
+        resp, client_redirects = self._follow_client_redirects(resp, url)
+        early = self._check_fetch_status(resp, url, host_key, client_redirects, cache_key)
+        if early is not None:
+            return early
+        status = resp["status"]
+        final_url = resp["final_url"]
+        ctype = resp["content_type"]
+        raw = resp["raw"]
+        low_url = final_url.lower()
+        header = f"URL: {final_url}\nHTTP: {status}\n"
+        if client_redirects:
+            header += "Client redirect: " + " -> ".join(client_redirects) + "\n"
+        out = self._render_fetch_content(
+            header, final_url, ctype, raw, focus, max_chars, low_url, host_key,
+        )
+        out = out[: max_chars + 1200]
+        self.owner.fetch_cache[cache_key] = out
+        return out
+
+    def web_fetch(self, args: Dict[str, Any]) -> str:
+        urls: List[str] = []
+        if isinstance(args.get("urls"), list):
+            urls.extend(str(u).strip() for u in args["urls"] if str(u).strip())
+        if args.get("url"):
+            urls.insert(0, str(args["url"]).strip())
+        urls = list(dict.fromkeys(u for u in urls if u))[:8]
+        if not urls:
+            return "ERROR: web_fetch requires 'url' or 'urls'."
+        focus = str(args.get("focus") or "").strip()
+        max_chars = int(args.get("max_chars") or MAX_FETCH_CHARS)
+        post_data = args.get("post_data")
+        headers = args.get("headers") if isinstance(args.get("headers"), dict) else None
+        if post_data is not None and not isinstance(post_data, (dict, str)):
+            post_data = json.dumps(post_data, ensure_ascii=False)
+        if len(urls) == 1:
+            if post_data is None and not headers:
+                return self.owner.fetch_one(urls[0], focus, max_chars)
+            return self.owner.fetch_one(urls[0], focus, max_chars, post_data=post_data, headers=headers)
+        # Novelty is judged against URLs printed by earlier tool results, so
+        # hand-typed subdomains can be flagged before they waste a whole batch.
+        novel = [not self.owner.is_seen_url(u) for u in urls]
+        with ThreadPoolExecutor(max_workers=min(8, len(urls))) as ex:
+            if post_data is None and not headers:
+                futs = [ex.submit(self.owner.fetch_one, u, focus, max_chars) for u in urls]
+            else:
+                futs = [ex.submit(self.owner.fetch_one, u, focus, max_chars, post_data, headers) for u in urls]
+            parts = [f.result() for f in futs]
+        receipts = [_parse_fetch_receipt(part, u) for part, u in zip(parts, urls)]
+        ok_count = sum(1 for r in receipts if r["ok"])
+        failed_count = len(receipts) - ok_count
+        unseen_count = sum(1 for n in novel if n)
+        receipt_lines = [f"BATCH_SUMMARY ok={ok_count}/{len(receipts)} failed={failed_count} new_unseen={unseen_count}"]
+        for r, is_novel in zip(receipts, novel):
+            tag = "NEW_URL_NOT_IN_TRANSCRIPT " if is_novel else ""
+            st = str(r["status"])
+            detail = f"{r['saved']}" if r["saved"] else ("ok" if r["ok"] else "no page saved")
+            title_part = f" title={r['title']}" if r["title"] else ""
+            receipt_lines.append(f"[{st}] {tag}{r['url']} saved={detail}{title_part}".rstrip())
+        if failed_count:
+            receipt_lines.append(
+                "ACTION: failed URLs above were NOT saved; copy exact links from the source page HTML "
+                "or earlier tool output and retry only the missing ones before counting/finalizing."
+            )
+        summary = "\n".join(receipt_lines)
+        # Keep the per-page Saved:/Full length headers even when several long
+        # pages are fetched together; the receipt table always stays first.
+        body = ("\n\n" + ("=" * 70) + "\n\n").join(parts)
+        limit = MAX_TOOL_RESULT_CHARS * 8
+        combined = summary + "\n\n" + ("=" * 70) + "\n\n" + body
+        if len(combined) > limit:
+            room = max(0, limit - len(summary) - 240)
+            tail_note = "\n...[batch page bodies truncated; receipt table above lists every URL/status/save path]"
+            combined = summary + "\n\n" + ("=" * 70) + "\n\n" + body[:room] + tail_note
+        return combined
+
+    def web_links(self, args: Dict[str, Any]) -> str:
+        url = str(args.get("url") or "").strip()
+        if not re.match(r"^https?://", url):
+            return "ERROR: web_links requires an http(s) url."
+        pattern = str(args.get("pattern") or "").strip()
+        max_results = min(80, max(5, int(args.get("max_results") or 40)))
+        try:
+            resp = self.owner._read_response(url, timeout=10.0)
+        except Exception as exc:
+            return f"FETCH FAILED for {url}: {type(exc).__name__}: {str(exc)[:160]}"
+        if resp["status"] >= 400:
+            return f"HTTP {resp['status']} for {url}"
+        html_text = decode_bytes(resp["raw"], resp["content_type"])
+        soup = BeautifulSoup(html_text, "lxml")
+        seen = set()
+        out: List[str] = []
+        rx = None
+        if pattern:
+            try:
+                rx = re.compile(pattern, re.I)
+            except Exception:
+                rx = None
+        for a in soup.select("a[href]"):
+            href = html_lib.unescape(a.get("href") or "").strip()
+            if not href or href.startswith(("javascript:", "mailto:", "tel:")):
+                continue
+            full = urljoin(resp["final_url"], href)
+            if not full.startswith(("http://", "https://")):
+                continue
+            text = clean_inline(a.get_text(" ", strip=True) or a.get("title") or "")[:140]
+            if rx is not None:
+                if not (rx.search(full) or rx.search(text)):
+                    continue
+            elif pattern and pattern.lower() not in (full + " " + text).lower():
+                continue
+            if full in seen:
+                continue
+            seen.add(full)
+            out.append(f"- {text or '(no text)'} | {full}")
+            if len(out) >= max_results:
+                break
+        if not out:
+            return f"No links found on {resp['final_url']} (filter={pattern!r})."
+        return f"Links from {resp['final_url']}:\n" + "\n".join(out)
+
+    def _crawl_fetch_page(self, page_url: str, deadline: float) -> Dict[str, Any]:
+        """Fetch one page, retrying transient failures/timeouts once."""
+        last: Dict[str, Any] = {}
+        for attempt in range(2):
+            try:
+                # Keep read timeout >=8s (connect timeout stays 3s in
+                # _read_response); a 3s read timeout drops healthy slow pages.
+                remaining = max(8.0, min(10.0, deadline - time.time()))
+                last = self.owner._read_response(page_url, timeout=remaining) or {}
+            except Exception as exc:  # noqa: BLE001 - keep crawl alive
+                last = {
+                    "status": 0, "final_url": page_url, "content_type": "", "raw": b"",
+                    "error": f"{type(exc).__name__}: {str(exc)[:120]}",
+                }
+            status = int(last.get("status") or 0)
+            raw = last.get("raw") or b""
+            if status == 200 and raw:
+                return last
+            if status not in (0, 429, 500, 502, 503, 504) or (status == 200 and not raw):
+                if status == 200 and not raw:
+                    last["status"] = 0
+                    last["error"] = last.get("error") or "empty response body"
+                else:
+                    return last
+            if attempt == 0:
+                time.sleep(0.2)
+        return last
+
+    def _crawl_process_wave(
+        self, batch: List[str], fetched: List[Dict[str, Any]], state: Dict[str, Any],
+        crawl_dir: Path, start_host: str, same_domain: bool,
+        url_pattern: Any, skip_ext: Any, max_pages: int,
+    ) -> Tuple[List[str], List[str]]:
+        pages_saved = int(state["pages_saved"])
+        dropped_links = int(state["dropped_links"])
+        queue = state["queue"]
+        seen_urls = state["seen_urls"]
+        discovered = state["discovered"]
+        matched_urls = state["matched_urls"]
+        index_rows = state["index_rows"]
+        titles = state["titles"]
+        failed_urls = state["failed_urls"]
+        wave_priority: List[str] = []
+        wave_normal: List[str] = []
+        for page_url, resp in zip(batch, fetched):
+            if pages_saved >= max_pages:
+                break
+            status = int(resp.get("status") or 0)
+            final_url = str(resp.get("final_url") or page_url)
+            ctype = str(resp.get("content_type") or "")
+            raw = resp.get("raw") or b""
+            title = ""
+            if status == 200 and raw:
+                html_text = decode_bytes(raw, ctype)
+                soup = None
+                try:
+                    soup = BeautifulSoup(html_text, "lxml")
+                    if soup.title:
+                        title = clean_inline(soup.title.get_text(" ", strip=True))[:300]
+                except Exception:
+                    soup = None
+                pages_saved += 1
+                page_path = crawl_dir / f"page_{pages_saved:03d}.html"
+                try:
+                    page_path.write_bytes(raw)
+                except Exception as exc:
+                    log(f"crawl write failed: {type(exc).__name__}: {exc}")
+                titles.append(title)
+                index_rows.append({
+                    "url": final_url,
+                    "title": title,
+                    "status": status,
+                    "len": len(raw),
+                    "hash": hashlib.sha1(raw).hexdigest(),
+                    "file": page_path.name,
+                })
+                if soup is not None:
+                    for a in soup.select("a[href]"):
+                        href = html_lib.unescape(a.get("href") or "").strip()
+                        if not href or href.startswith(("javascript:", "mailto:", "tel:", "#")):
+                            continue
+                        full = urljoin(final_url, href)
+                        full = full.split("#", 1)[0]
+                        if not full.startswith(("http://", "https://")):
+                            continue
+                        if skip_ext.search(urlparse(full).path or ""):
+                            continue
+                        if same_domain and registrable_host(full) != start_host:
+                            continue
+                        if url_pattern is not None and not url_pattern.search(full):
+                            continue
+                        if full in seen_urls:
+                            continue
+                        seen_urls.add(full)
+                        discovered.add(full)
+                        if url_pattern is not None:
+                            matched_urls.add(full)
+                        if len(queue) + len(wave_priority) + len(wave_normal) < 500:
+                            link_text = clean_inline(a.get_text(" ", strip=True) or a.get("title") or "")
+                            if _is_pagination_link(full, link_text):
+                                wave_priority.append(full)
+                            else:
+                                wave_normal.append(full)
+                        else:
+                            dropped_links += 1
+            else:
+                failed_urls.append(page_url)
+                index_rows.append({
+                    "url": final_url,
+                    "title": "",
+                    "status": status,
+                    "len": len(raw),
+                    "hash": hashlib.sha1(raw).hexdigest() if raw else "",
+                    "error": str(resp.get("error") or "fetch failed"),
+                    "retryable": True,
+                })
+        state["pages_saved"] = pages_saved
+        state["dropped_links"] = dropped_links
+        return wave_priority, wave_normal
+
+
+    def _format_crawl_summary(
+        self, crawl_dir: Path, titles: List[str], failed_urls: List[str],
+        queue: List[str], cursor: int, dropped_links: int, pages_saved: int,
+        matched_urls: set, url_pattern: Any, discovered: set,
+    ) -> str:
+        try:
+            rel_dir = str(crawl_dir.relative_to(self.owner.root)).replace("\\", "/")
+        except Exception:
+            rel_dir = str(crawl_dir)
+        title_preview = json.dumps(titles[:10], ensure_ascii=False)
+        failed = len(failed_urls)
+        matched = len(matched_urls) if url_pattern is not None else pages_saved
+        pending = max(0, len(queue) - cursor) + dropped_links + failed
+        limit_reached = bool(pending > 0)
+        next_candidates: List[str] = []
+        for u in failed_urls + queue[cursor:]:
+            if u not in next_candidates:
+                next_candidates.append(u)
+        next_preview = json.dumps(next_candidates[:5], ensure_ascii=False)
+        out = (
+            f"pages={pages_saved} links={len(discovered)} "
+            f"limit_reached={str(limit_reached).lower()} pending={pending} "
+            f"failed={failed} matched={matched} "
+            f"saved={rel_dir} titles={title_preview} next={next_preview}"
+        )
+        if failed:
+            out += (
+                f" RETRY: {failed} page(s) failed to fetch (see status=0/error records in index.json); "
+                "retry the failed URL(s) in next=[] or via web_fetch before concluding."
+            )
+        if limit_reached:
+            out += (
+                f" NEXT: limit reached with {pending} pending page(s); inspect index.json, then "
+                "continue crawling (with url_pattern/max_pages) or fetching the remaining pages before finalizing."
+            )
+        return out
+
+    def crawl(self, args: Dict[str, Any]) -> str:
+        """Breadth-first same-domain crawl with bounded concurrency and disk index.
+
+        Saves raw pages under downloads/crawl_<hash>/page_001.html... and an
+        index.json (url/title/status/len/hash) so the model can parse pages
+        with run_python instead of issuing many one-off web_fetch calls.
+        """
+        start = html_lib.unescape(str(args.get("url") or "").strip())
+        if start.startswith("//"):
+            start = "https:" + start
+        if not re.match(r"^https?://", start):
+            return "ERROR: crawl requires an http(s) url."
+        if is_private_host(start):
+            return "ERROR: private/local URLs are not allowed."
+        try:
+            raw_pages = int(args.get("max_pages") or 20)
+        except Exception:
+            raw_pages = 20
+        max_pages = max(1, min(50, raw_pages))
+        same_raw = args.get("same_domain", True)
+        same_domain = str(same_raw).strip().lower() not in ("0", "false", "no") if not isinstance(same_raw, bool) else same_raw
+        pattern_raw = str(args.get("url_pattern") or "").strip()
+        url_pattern = None
+        if pattern_raw:
+            try:
+                url_pattern = re.compile(pattern_raw)
+            except re.error as exc:
+                return f"ERROR: crawl invalid url_pattern regex: {exc}"
+        start_host = registrable_host(start)
+        deadline = time.time() + 60.0
+        crawl_dir = self.owner.downloads / ("crawl_" + hashlib.sha1(start.encode("utf-8", "replace")).hexdigest()[:8])
+        try:
+            crawl_dir.mkdir(parents=True, exist_ok=True)
+        except Exception as exc:
+            return f"ERROR: cannot create crawl directory: {exc}"
+        if url_pattern is not None and not url_pattern.search(start):
+            try:
+                (crawl_dir / "index.json").write_text("[]", encoding="utf-8")
+            except Exception:
+                pass
+            empty_next = json.dumps([], ensure_ascii=False)
+            try:
+                rel_early = str(crawl_dir.relative_to(self.owner.root)).replace("\\", "/")
+            except Exception:
+                rel_early = str(crawl_dir)
+            return (
+                "pages=0 links=0 limit_reached=false pending=0 failed=0 matched=0 "
+                f"saved={rel_early} titles=[] next={empty_next} "
+                "NOTE: start URL did not match url_pattern; adjust the start URL or regex."
+            )
+        queue: List[str] = [start]
+        seen_urls = {start}
+        discovered: set = set()
+        matched_urls: set = {start} if url_pattern is not None else set()
+        index_rows: List[Dict[str, Any]] = []
+        titles: List[str] = []
+        pages_saved = 0
+        cursor = 0
+        dropped_links = 0
+        failed_urls: List[str] = []
+        state: Dict[str, Any] = {
+            "queue": queue, "seen_urls": seen_urls, "discovered": discovered,
+            "matched_urls": matched_urls, "index_rows": index_rows, "titles": titles,
+            "pages_saved": 0, "dropped_links": 0, "failed_urls": failed_urls,
+        }
+        skip_ext = re.compile(r"\.(?:jpe?g|png|gif|webp|svg|ico|css|js|mjs|woff2?|ttf|mp4|mp3|avi|zip|rar|7z|pdf)(?:$|\?)", re.I)
+        while cursor < len(queue) and pages_saved < max_pages and time.time() < deadline:
+            remaining_slots = max_pages - pages_saved
+            remaining_time = deadline - time.time()
+            if remaining_time <= 0.5:
+                break
+            wave_size = min(6, remaining_slots, len(queue) - cursor)
+            if wave_size <= 0:
+                break
+            batch = queue[cursor:cursor + wave_size]
+            cursor += wave_size
+            with ThreadPoolExecutor(max_workers=min(6, len(batch))) as ex:
+                fetched = list(ex.map(lambda p: self._crawl_fetch_page(p, deadline), batch))
+            wave_priority, wave_normal = self._crawl_process_wave(
+                batch, fetched, state, crawl_dir, start_host, same_domain,
+                url_pattern, skip_ext, max_pages,
+            )
+            pages_saved = int(state["pages_saved"])
+            if wave_priority:
+                # Pagination/next-page links jump ahead of any previously
+                # queued non-pagination pages so lists/archives are covered
+                # before draining unrelated detail links.
+                queue[cursor:cursor] = wave_priority
+            if wave_normal:
+                queue.extend(wave_normal)
+        pages_saved = int(state["pages_saved"])
+        dropped_links = int(state["dropped_links"])
+        try:
+            (crawl_dir / "index.json").write_text(
+                json.dumps(index_rows, ensure_ascii=False, indent=2), encoding="utf-8",
+            )
+        except Exception as exc:
+            log(f"crawl index write failed: {type(exc).__name__}: {exc}")
+        return self._format_crawl_summary(
+            crawl_dir, titles, failed_urls, queue, cursor, dropped_links,
+            pages_saved, matched_urls, url_pattern, discovered,
+        )
