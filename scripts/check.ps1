@@ -9,13 +9,27 @@ $ErrorActionPreference = "Continue"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
+function Convert-NativeLine {
+    param($Line)
+    if ($Line -is [System.Management.Automation.ErrorRecord]) {
+        $text = $Line.ToString()
+        if ($text -eq "System.Management.Automation.RemoteException") {
+            $text = [string]$Line.Exception.Message
+            if (-not $text) { return }
+        }
+        $text
+    } else {
+        "$Line"
+    }
+}
+
 function Invoke-NativeChecked {
     param(
         [string]$Label,
         [string]$Exe,
         [string[]]$Arguments
     )
-    $lines = @(& $Exe @Arguments 2>&1 | ForEach-Object { "$_" })
+    $lines = @(& $Exe @Arguments 2>&1 | ForEach-Object { Convert-NativeLine $_ })
     $code = $LASTEXITCODE
     if ($lines.Count -gt 0) {
         $lines | ForEach-Object { Write-Host $_ }
@@ -33,7 +47,7 @@ if (-not $Python -and $env:PYTHON) {
 if (-not $Python) {
     $pyLauncher = Get-Command py -ErrorAction SilentlyContinue
     if ($pyLauncher) {
-        $candidateLines = @(& py -3.12 -c "import sys; print(sys.executable)" 2>&1 | ForEach-Object { "$_" })
+        $candidateLines = @(& py -3.12 -c "import sys; print(sys.executable)" 2>&1 | ForEach-Object { Convert-NativeLine $_ })
         $pyCode = $LASTEXITCODE
         if ($pyCode -eq 0) {
             $candidate = @($candidateLines | Where-Object { $_ -match "python" } | Select-Object -First 1)
@@ -67,7 +81,7 @@ function Assert-NoGrepMatches {
         [string]$Pattern,
         [string[]]$Paths
     )
-    $output = @(& git grep -nE $Pattern -- @Paths 2>&1 | ForEach-Object { "$_" })
+    $output = @(& git grep -nE $Pattern -- @Paths 2>&1 | ForEach-Object { Convert-NativeLine $_ })
     $code = $LASTEXITCODE
     if ($code -eq 0 -and $output.Count -gt 0) {
         $output | ForEach-Object { Write-Host $_ }
@@ -86,7 +100,7 @@ Assert-NoGrepMatches "forbidden symbols" "choose_playbooks|_apply_web_route_budg
 Assert-NoGrepMatches "SYSTEM_PROMPT entity names" "Johnson|SPFA|Bellman|parsed_count|BeautifulSoup|index\.json|cmd\.exe|downloads/" @("dsh/prompts.py")
 Assert-NoGrepMatches "README stale terms" "JevDecisionLayer|semantic_choice|select_playbooks|reroute_playbooks|research/|probe/|78 项|53/53" @("README.md")
 
-$ruffVersion = @(& $Python -m ruff --version 2>&1 | ForEach-Object { "$_" })
+$ruffVersion = @(& $Python -m ruff --version 2>&1 | ForEach-Object { Convert-NativeLine $_ })
 if ($LASTEXITCODE -ne 0) {
     if ($ruffVersion.Count -gt 0) {
         $ruffVersion | ForEach-Object { Write-Host $_ }
