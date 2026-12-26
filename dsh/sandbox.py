@@ -277,15 +277,89 @@ def _python_dynamic_violation(code: str) -> bool:
 
 # Installed in every strict-sandbox run_python child before user code executes.
 # It catches imports performed indirectly through workspace .py files or
-# dynamic/obfuscated calls that AST inspection cannot see.
+# dynamic/obfuscated calls that AST inspection cannot see, and blocks file
+# access outside the workspace/interpreter/helper prefixes at runtime.
 _STRICT_SANDBOX_RUNTIME_RUNNER = r'''
+import os as _hb_os
 import sys as _hb_sys
+import tempfile as _hb_tempfile
+_hb_root = _hb_os.path.realpath(_hb_os.path.abspath(
+    _hb_sys.argv[2] if len(_hb_sys.argv) > 2 else _hb_os.getcwd()
+))
+_hb_script = _hb_os.path.realpath(_hb_os.path.abspath(_hb_sys.argv[1]))
+_hb_allowed_raw = [
+    _hb_root,
+    _hb_tempfile.gettempdir(),
+    _hb_sys.prefix,
+    _hb_sys.base_prefix,
+    _hb_script,
+]
+_hb_pycache = getattr(_hb_sys, "pycache_prefix", None)
+if _hb_pycache:
+    _hb_allowed_raw.append(_hb_pycache)
+for _hb_dir in _hb_os.environ.get("PYTHONPATH", "").split(_hb_os.pathsep):
+    if _hb_dir:
+        _hb_allowed_raw.append(_hb_dir)
+_hb_allowed = tuple(sorted({
+    _hb_os.path.normcase(_hb_os.path.realpath(_hb_os.path.abspath(_hb_p)))
+    for _hb_p in _hb_allowed_raw if _hb_p
+}))
+_hb_path_events = {
+    "open": (0,),
+    "os.listdir": (0,),
+    "os.scandir": (0,),
+    "os.remove": (0,),
+    "os.rename": (0, 1),
+    "os.mkdir": (0,),
+    "os.rmdir": (0,),
+    "os.chdir": (0,),
+    "os.chmod": (0,),
+    "os.chown": (0,),
+    "os.utime": (0,),
+    "os.truncate": (0,),
+    "os.link": (0, 1),
+    "os.symlink": (0, 1),
+    "os.readlink": (0,),
+}
+_hb_busy = False
+def _hb_within(_hb_path, _hb_prefix):
+    if _hb_path == _hb_prefix:
+        return True
+    if _hb_prefix.endswith(_hb_os.sep):
+        return _hb_path.startswith(_hb_prefix)
+    return _hb_path.startswith(_hb_prefix + _hb_os.sep)
+def _hb_check_path(_hb_raw):
+    global _hb_busy
+    if _hb_raw is None or isinstance(_hb_raw, int):
+        return
+    try:
+        _hb_raw_s = _hb_os.fsdecode(_hb_raw)
+    except Exception:
+        return
+    _hb_busy = True
+    try:
+        _hb_abs = _hb_os.path.abspath(_hb_raw_s)
+        _hb_resolved = _hb_os.path.normcase(_hb_os.path.realpath(_hb_abs))
+        _hb_has_parent_ref = ".." in _hb_raw_s.replace("\\", "/").split("/")
+        _hb_escapes_root = _hb_has_parent_ref and not _hb_within(_hb_resolved, _hb_root)
+        if _hb_escapes_root or not any(_hb_within(_hb_resolved, _hb_p) for _hb_p in _hb_allowed):
+            raise PermissionError("strict sandbox blocked path: " + _hb_raw_s)
+    finally:
+        _hb_busy = False
 def _hb_guard(event, args):
+    global _hb_busy
     if (event.startswith("socket.") or event.startswith("subprocess.")
             or event.startswith("multiprocessing.")
             or event in {"os.system", "os.posix_spawn", "os.spawn", "os.fork",
                          "os.forkpty", "os.exec", "os.execv", "os.execve", "pty.spawn"}):
         raise PermissionError("strict sandbox runtime blocked event: " + event)
+    if _hb_busy:
+        return
+    _hb_idxs = _hb_path_events.get(event)
+    if _hb_idxs:
+        for _hb_idx in _hb_idxs:
+            if _hb_idx < len(args):
+                _hb_check_path(args[_hb_idx])
 _hb_sys.addaudithook(_hb_guard)
 _p = _hb_sys.argv[1]
 _hb_sys.argv = ["-c"]
@@ -500,7 +574,7 @@ class Sandbox:
             stderr_raw = b""
             for attempt_idx, attempt_timeout in enumerate(attempts):
                 cmd = (
-                    [sys.executable, "-c", _STRICT_SANDBOX_RUNTIME_RUNNER, code_file]
+                    [sys.executable, "-c", _STRICT_SANDBOX_RUNTIME_RUNNER, code_file, str(self.owner.root)]
                     if code_file is not None else [sys.executable, "-c", code]
                 )
                 try:
