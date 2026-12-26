@@ -101,12 +101,6 @@ def discover_model(base_url: str, key: str) -> str:
         log(f"GET /models failed: {type(exc).__name__}: {sanitize_error(str(exc), key)}")
     return "deepseek-chat"
 
-def clean_message_payload(message: Dict[str, Any]) -> Dict[str, Any]:
-    out: Dict[str, Any] = {"role": "assistant", "content": message.get("content") or ""}
-    if message.get("tool_calls"):
-        out["tool_calls"] = message["tool_calls"]
-    return out
-
 def _budget_timeout(
     deadline: float,
     margin: float = 2.0,

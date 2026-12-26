@@ -1,4 +1,4 @@
-"""Skill plugin registry, prompt index and lightweight semantic routing."""
+"""Skill plugin registry, prompt index and on-demand playbook loading."""
 
 from __future__ import annotations
 
@@ -8,10 +8,9 @@ import os
 import re
 import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from .config import log
-from .textutil import STOPWORDS
 
 SKILLS_DIR = Path(__file__).resolve().parent.parent / "skills"
 
@@ -105,146 +104,6 @@ def load_skills() -> Dict[str, Dict[str, Any]]:
 SKILL_REGISTRY = load_skills()
 
 
-def _skill_search_text(name: str, meta: Dict[str, Any]) -> str:
-    caps = meta.get("capabilities") or []
-    if isinstance(caps, str):
-        caps = [caps]
-    parts = [
-        name,
-        str(meta.get("description") or ""),
-        str(meta.get("when_to_use") or ""),
-        " ".join(str(x) for x in caps),
-    ]
-    return " ".join(p for p in parts if p).strip()
-
-
-ZH_STOP_TERMS = {
-    "多少", "什么", "哪个", "哪些", "怎么", "如何", "是否", "请问", "回答", "解释",
-    "输出", "只回", "只输出", "不要", "根据", "以下", "一个", "这个", "那个", "可以",
-    "需要", "进行", "问题", "任务", "答案", "结果", "一下", "其中", "以及", "或者",
-    "并且", "但是", "如果", "因为", "所以", "已经", "没有", "使用", "通过", "只回答",
-    "只返回", "是多少", "有多少", "是什么", "哪一年", "哪一个",
-}
-
-ZH_INSTRUCTION_PHRASES = (
-    "只输出", "只返回", "只回答", "不要解释", "不要说明", "请简短回答", "请简短",
-    "保留空格", "全大写", "不含空格", "并附来源链接", "来源链接", "只输出答案",
-    "请根据", "请写出", "只写", "不要加", "不需要解释",
-)
-
-
-def _semantic_terms(text: str) -> set:
-    """Language-agnostic lexical features for the lightweight Jev router.
-
-    The router uses skill descriptions/capabilities only (not benchmark-specific
-    keyword tables). Long opaque blobs are stripped so a Base64 payload does not
-    drown out the natural-language task description.
-    """
-    text = re.sub(r"[A-Za-z0-9+/=_-]{48,}", " ", str(text or "")).lower()
-    # Remove instruction/filler phrases before generating Chinese n-grams so
-    # boundary fragments like "要解" (from "不要解释") do not create false
-    # lexical matches with unrelated skill descriptions.
-    for phrase in sorted(set(ZH_STOP_TERMS) | set(ZH_INSTRUCTION_PHRASES), key=len, reverse=True):
-        if len(phrase) >= 2:
-            text = text.replace(phrase, " ")
-    terms: set = set()
-    for word in re.findall(r"[a-z0-9]+", text):
-        if len(word) >= 2 and word not in STOPWORDS:
-            terms.add(word)
-    for chunk in re.findall(r"[\u4e00-\u9fff]+", text):
-        if len(chunk) <= 2:
-            if chunk not in ZH_STOP_TERMS:
-                terms.add(chunk)
-        for n in (2, 3):
-            if len(chunk) >= n:
-                for i in range(len(chunk) - n + 1):
-                    term = chunk[i:i + n]
-                    if term in ZH_STOP_TERMS:
-                        continue
-                    if len(term) >= 3 and any(st in term for st in ZH_STOP_TERMS if len(st) >= 2):
-                        continue
-                    terms.add(term)
-    return terms
-
-
-def _semantic_cosine(prompt_terms: set, doc_text: str) -> float:
-    """Weighted query-coverage score (0..1) for the lightweight Jev router.
-
-    Coverage (overlap weight / query weight) is used instead of cosine over the
-    full catalog text, because long capability lists would otherwise dilute a
-    clear one-or-two-term match below the "none" threshold.
-    """
-    if not prompt_terms:
-        return 0.0
-    doc_terms = _semantic_terms(doc_text)
-    if not doc_terms:
-        return 0.0
-    def weight(t: str) -> float:
-        return 1.6 if len(t) >= 3 else 1.0
-    overlap = prompt_terms & doc_terms
-    if not overlap:
-        return 0.0
-    num = sum(weight(t) for t in overlap)
-    den = sum(weight(t) for t in prompt_terms)
-    return num / den if den else 0.0
-
-
-def semantic_choice(
-    state_text: str,
-    candidates: Dict[str, str],
-    max_k: int = 2,
-    min_score: float = 0.025,
-    min_prob: float = 0.16,
-) -> Dict[str, Any]:
-    """Jev-style Choice: return calibrated option probabilities for candidates."""
-    state_terms = _semantic_terms(state_text)
-    raw: Dict[str, float] = {}
-    for name, description in candidates.items():
-        raw[name] = _semantic_cosine(state_terms, description)
-    if not raw:
-        return {
-            "choice": "none", "routing_score": 0.0, "routing_method": "lexical_coverage",
-            "probabilities": {}, "selected": [], "ranked": [],
-        }
-    # Softmax over candidate lexical-coverage scores. If every candidate is
-    # unrelated, return "none" rather than pretending a confident route exists.
-    top_raw = max(raw.values())
-    if top_raw < min_score:
-        return {
-            "choice": "none",
-            "routing_score": 0.0,
-            "routing_method": "lexical_coverage",
-            "probabilities": {k: 0.0 for k in raw},
-            "selected": [],
-            "ranked": sorted(raw.items(), key=lambda kv: (-kv[1], kv[0])),
-            "scores": raw,
-        }
-    # Normalized lexical coverage over candidates with positive coverage.
-    # Zero-score candidates receive 0.0 (no softmax tail noise pretending an
-    # unrelated skill was probabilistically plausible).
-    positive = {k: v for k, v in raw.items() if v >= min_score}
-    total = sum(positive.values()) or 1.0
-    probs = {k: (positive.get(k, 0.0) / total) for k in raw}
-    ranked_names = sorted(raw.keys(), key=lambda k: (-probs[k], -raw[k], k))
-    selected: List[str] = []
-    for name in ranked_names:
-        if len(selected) >= max_k:
-            break
-        if raw[name] >= min_score and probs[name] >= min_prob:
-            selected.append(name)
-    return {
-        "choice": selected[0] if selected else "none",
-        # Honest name: this is the top lexical-coverage score, not a model
-        # calibrated confidence. Coverage probabilities are reported separately.
-        "routing_score": round(raw[selected[0]], 4) if selected else 0.0,
-        "routing_method": "lexical_coverage",
-        "probabilities": {k: round(v, 4) for k, v in probs.items()},
-        "selected": selected,
-        "ranked": [(k, round(v, 4)) for k, v in sorted(raw.items(), key=lambda kv: (-kv[1], kv[0]))[:5]],
-        "scores": {k: round(v, 4) for k, v in raw.items()},
-    }
-
-
 def _has_visual_attachment(prompt: str) -> bool:
     """Detect that the user turn carries an image/attachment modality.
 
@@ -256,31 +115,6 @@ def _has_visual_attachment(prompt: str) -> bool:
     return bool(
         re.search(r"!\[[^\]]*\]\([^)]*\)|\[\s*附件\s*\d*|附件\s*[1-9一二三四五六七八九]", p)
     )
-
-
-def _playbook_choice(prompt: str, max_skills: int = 2) -> Tuple[List[str], Dict[str, Any]]:
-    """Return no auto-selected playbook; the system prompt lists a compact skill
-    index and the model expands the matching one via ``use_skill(name)``.
-
-    Automatic lexical scoring was removed because zero-score candidates still
-    received probability mass and the selected text rarely changed budgets,
-    permissions or stopping rules.  The return shape is kept for callers and
-    telemetry compatibility.
-    """
-    playbooks = SKILL_REGISTRY["playbooks"]
-    result: Dict[str, Any] = {
-        "choice": "none",
-        "routing_score": 0.0,
-        "routing_method": "on_demand_index",
-        "selected": [],
-        "probabilities": {},
-        "scores": {},
-        "reason": "automatic lexical routing disabled; model loads skills on demand with use_skill(name)",
-    }
-    return [], result
-
-def select_playbooks(prompt: str, max_skills: int = 2) -> List[str]:
-    return _playbook_choice(prompt, max_skills)[0]
 
 
 def skills_prompt_block(prompt: str, chosen: Optional[List[str]] = None) -> str:
@@ -310,7 +144,3 @@ def skills_prompt_block(prompt: str, chosen: Optional[List[str]] = None) -> str:
         lines.append(f"- {n}: {one_line[:220]}")
     parts.append("\n".join(lines))
     return "\n\n".join(parts)
-
-
-def session_search_providers() -> List[Dict[str, Any]]:
-    return [v for v in SKILL_REGISTRY["providers"].values() if callable(v.get("func"))]

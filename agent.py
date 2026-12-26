@@ -88,7 +88,7 @@ from dsh.config import (  # noqa: E402
     redact_sensitive,
 )
 from dsh.decision import (  # noqa: E402
-    JevDecisionLayer,
+    DecisionRecorder,
     _apply_web_route_budget,
     _extend_round_caps_after_evidence,
     _tool_result_failed,
@@ -109,7 +109,6 @@ from dsh.loop import (  # noqa: E402
 from dsh.model import (  # noqa: E402
     _budget_timeout,
     call_model,
-    clean_message_payload,
     discover_model,
     estimate_messages_tokens,
     parse_args,
@@ -169,17 +168,8 @@ from dsh.sandbox import (  # noqa: E402
 from dsh.skills import (  # noqa: E402
     SKILL_REGISTRY,
     SKILLS_DIR,
-    ZH_INSTRUCTION_PHRASES,
-    ZH_STOP_TERMS,
     _has_visual_attachment,
-    _playbook_choice,
-    _semantic_cosine,
-    _semantic_terms,
-    _skill_search_text,
     load_skills,
-    select_playbooks,
-    semantic_choice,
-    session_search_providers,
     skills_prompt_block,
 )
 from dsh.textutil import (  # noqa: E402

@@ -1,4 +1,4 @@
-"""Jev-style decision layer and round-budget helpers."""
+"""Record-only decision helpers and round-budget helpers."""
 
 from __future__ import annotations
 
@@ -17,7 +17,6 @@ from .agent_contract import (
 )
 
 from .config import ABSOLUTE_MAX_ROUNDS, MAX_ROUNDS, MAX_WEB_ROUNDS, STARTED, log
-from .skills import _playbook_choice
 from .tools import ToolResult
 
 def _tool_result_failed(text: str) -> bool:
@@ -68,12 +67,11 @@ def _extend_round_caps_after_evidence(
         effective_max_web_rounds = new_web_cap
     return effective_max_rounds, effective_max_web_rounds, notes
 
-class JevDecisionLayer:
-    """Structured decision layer: Choice / Score / Noul, logged for every task.
+class DecisionRecorder:
+    """记录型组件：只把启发式分数写入 decision_trace.jsonl，不改变循环控制流。
 
-    Backend is intentionally lightweight and deterministic so it adds no extra
-    model round-trip latency. Its interface mirrors a Jev-style decision model:
-    it receives compact state and returns typed answers with probabilities.
+    Lightweight and deterministic; it records score/noul/choice snapshots for
+    diagnostics and telemetry without calling a model or steering the loop.
     """
 
     def __init__(self, prompt: str, log_path: Path) -> None:
@@ -130,8 +128,24 @@ class JevDecisionLayer:
         return {"score": score, "label": label, "budgets": budgets}
 
     def choose_playbooks(self, max_skills: int = 2) -> Tuple[List[str], Dict[str, Any]]:
-        """On-demand skill selection: no automatic playbook injection."""
-        selected, result = _playbook_choice(self.prompt, max_skills)
+        """Deprecated: on-demand skill selection with no automatic playbook injection.
+
+        The model reads a compact one-line-per-skill index and expands the
+        matching playbook with ``use_skill(name)``.  Lexical auto-routing was
+        removed, so this always returns no preselected playbook and a fixed
+        ``on_demand_index`` result; ``max_skills`` is kept for signature
+        compatibility with existing callers and telemetry.
+        """
+        selected: List[str] = []
+        result: Dict[str, Any] = {
+            "choice": "none",
+            "routing_score": 0.0,
+            "routing_method": "on_demand_index",
+            "selected": [],
+            "probabilities": {},
+            "scores": {},
+            "reason": "automatic lexical routing disabled; model loads skills on demand with use_skill(name)",
+        }
         self.loaded_skills = selected
         self._record(
             "choice",
@@ -235,24 +249,6 @@ class JevDecisionLayer:
             "action": action, "hint": hint, "noul": noul_prob,
             "usefulness": avg_useful, "details": details, "error_types": error_types,
         }
-
-    def reroute_playbooks(
-        self, evidence_excerpt: str = "", force: bool = False, max_skills: int = 2,
-    ) -> List[str]:
-        """Automatic rerouting is disabled; skills are loaded on demand.
-
-        Logs an explicit keep_current decision with the reason so routing
-        diagnostics no longer show artificial lexical scores.
-        """
-        self._record(
-            "choice",
-            question="Does the new tool phase require another playbook?",
-            action="keep_current",
-            routing_score=0.0,
-            routing_method="on_demand_index",
-            reason="automatic rerouting disabled; call use_skill(name) when needed",
-        )
-        return []
 
     def gate_answer(
         self,

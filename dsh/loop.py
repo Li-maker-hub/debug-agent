@@ -48,7 +48,7 @@ from .config import (
     log,
 )
 from .decision import (
-    JevDecisionLayer,
+    DecisionRecorder,
     _apply_web_route_budget,
     _extend_round_caps_after_evidence,
 )
@@ -415,7 +415,7 @@ class AgentLoop:
         log(f"model={st.model} cwd={st.root} prompt_len={len(st.prompt)}")
 
         st.decision_path = (st.root / DECISION_LOG_NAME).resolve()
-        st.decision = JevDecisionLayer(st.prompt, st.decision_path)
+        st.decision = DecisionRecorder(st.prompt, st.decision_path)
         st.task_score = st.decision.score_task()
         st.budgets = st.task_score.get("budgets") or {}
         st.effective_max_rounds = max(1, int(st.budgets.get("max_rounds") or MAX_ROUNDS))
@@ -732,29 +732,6 @@ class AgentLoop:
         decision_result: Dict[str, Any],
     ) -> None:
         st = self.state
-        local_names = {"run_python", "run_command", "read_file", "write_file", "list_files", "glob", "grep"}
-        if tool_entries and (
-            decision_result.get("action") == "switch_strategy"
-            or any(name in local_names for _, name, _, _, _, _ in tool_entries)
-        ):
-            excerpt = "\n".join(
-                f"{name}: {result_trimmed[:350]}"
-                for _, name, _, _, result_trimmed, _ in tool_entries
-            )[:1000]
-            added = st.decision.reroute_playbooks(excerpt)
-            if added:
-                pb_text = "\n".join(
-                    f"### Skill: {n}\n{str(SKILL_REGISTRY['playbooks'].get(n, {}).get('text', ''))[:900]}"
-                    for n in added
-                )
-                reroute_hint = (
-                    "[Decision layer reroute] The tool phase suggests additional playbook(s): "
-                    + ", ".join(added) + "\n" + pb_text
-                )
-                decision_result["hint"] = (
-                    str(decision_result.get("hint") or "") + "\n" + reroute_hint
-                ).strip()[:1800]
-                log(f"rerouted playbooks added={added} loaded={st.decision.loaded_skills}")
         web_tool_names = {"web_search", "web_fetch", "web_links"}
         if tool_entries and all(name in web_tool_names for _, name, _, _, _, _ in tool_entries):
             st.web_only_streak += 1

@@ -549,13 +549,9 @@ class SecurityTests(unittest.TestCase):
             jobs = agent.plugin_search_jobs("test", 5)
         self.assertEqual([name for name, _ in jobs], ["dummy_provider"])
 
-    def test_router_uses_routing_score_and_budgets(self):
-        result = agent.semantic_choice("凯撒密码解密", {"crypto_cipher": "凯撒密码 密码 密文 解密"})
-        self.assertIn("routing_score", result)
-        self.assertNotIn("confidence", result)
-        self.assertEqual(result["routing_method"], "lexical_coverage")
+    def test_task_score_provides_budgets(self):
         with tempfile.TemporaryDirectory() as td:
-            layer = agent.JevDecisionLayer("计算 1+1", Path(td) / "decision.jsonl")
+            layer = agent.DecisionRecorder("计算 1+1", Path(td) / "decision.jsonl")
             scored = layer.score_task()
             self.assertIn("budgets", scored)
             self.assertIn("max_rounds", scored["budgets"])
@@ -1320,9 +1316,9 @@ class Round5TwentyTaskRegressionTests(unittest.TestCase):
             self.assertIn("directory not found", out)
             self.assertTrue(classify_tool_result(out)["ok"], out)
 
-    def test_playbook_routing_is_on_demand_index_without_zero_score_noise(self):
+    def test_playbook_routing_is_on_demand_index(self):
         with tempfile.TemporaryDirectory() as td:
-            layer = agent.JevDecisionLayer("凯撒密码解密", Path(td) / "decision.jsonl")
+            layer = agent.DecisionRecorder("凯撒密码解密", Path(td) / "decision.jsonl")
             selected, result = layer.choose_playbooks()
             self.assertEqual(selected, [])
             self.assertEqual(result["routing_method"], "on_demand_index")
@@ -1331,12 +1327,6 @@ class Round5TwentyTaskRegressionTests(unittest.TestCase):
             self.assertIn("Skill index", block)
             self.assertIn("use_skill(name)", block)
             self.assertIn("attachment_clues", block)
-        choice = agent.semantic_choice(
-            "凯撒密码解密",
-            {"crypto_cipher": "凯撒密码 密码 密文 解密", "unrelated": "天气 旅游 美食"},
-        )
-        self.assertGreater(choice["probabilities"]["crypto_cipher"], 0.5)
-        self.assertEqual(choice["probabilities"].get("unrelated", 0.0), 0.0)
 
     def test_crawl_saves_pages_and_index_with_same_domain_bfs(self):
         with tempfile.TemporaryDirectory() as td:
@@ -1494,8 +1484,8 @@ class Round5TwentyTaskRegressionTests(unittest.TestCase):
             self.assertTrue(agent._tool_result_failed(text), text)
             self.assertEqual(agent._tool_result_failed(text), not classify_tool_result(text)["ok"])
         with tempfile.TemporaryDirectory() as td:
-            short = agent.JevDecisionLayer("请说明这张表", Path(td) / "a.jsonl").score_task()["score"]
-            word = agent.JevDecisionLayer("请说明这张表格", Path(td) / "b.jsonl").score_task()["score"]
+            short = agent.DecisionRecorder("请说明这张表", Path(td) / "a.jsonl").score_task()["score"]
+            word = agent.DecisionRecorder("请说明这张表格", Path(td) / "b.jsonl").score_task()["score"]
             self.assertGreater(word - short, 0.1)
 
 
@@ -2162,7 +2152,7 @@ class Round9StrictSandboxTests(unittest.TestCase):
 
 class Round9RoundBudgetTests(unittest.TestCase):
     def test_medium_budget_and_web_route_override(self):
-        layer = agent.JevDecisionLayer("计算这份表格并验证步骤。", Path(tempfile.mkdtemp()) / "jev.jsonl")
+        layer = agent.DecisionRecorder("计算这份表格并验证步骤。", Path(tempfile.mkdtemp()) / "jev.jsonl")
         # Make the prompt clearly medium: keyword + >120 CJK chars, short of hard.
         layer.prompt = "计算这份表格并验证步骤。" + "数据" * 140
         score = layer.score_task()
