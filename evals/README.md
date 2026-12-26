@@ -368,6 +368,22 @@ python run_real_eval.py --tasks evals/hard/tasks.jsonl --answers evals/hard/answ
 - `h_w05 --only` 复跑 run `hard_runs/20261226_231824`：1/1 通过、答案 `172→156`、`gate.ok=true`。
 - `h_k07` 题面要求“大写，单词间单个空格”，baseline 输出 `NORTHGATE` 属模型格式错误；不改 grader/answers。
 
+**P0-C Verifier 抓错离线诊断**：
+- 新增 `scripts/verifier_probe.py`（温度 0、单次、只调 `VERIFIER_PROMPT`，不跑整卷）与 `tests/test_verifier_probe.py`（4 tests）。默认样本 = 基线 run `20261226_224425` 的 4 道失败题 `h_w05,h_t05,h_k04,h_k07`。
+- 前后对比（报告在 `evals/diagnostics/`）：
+
+| 题号 | 已知错候选 | `verifier_v1`（`verifier_probe_20261226_232133.md`） | `verifier_v4d`（`verifier_probe_20261226_232713.md`） |
+|---|---|---|---|
+| h_w05 | `无法确定` | revise，corrected_used=True | revise，corrected_used=True |
+| h_t05 | `3.58` | pass（漏检） | pass（漏检） |
+| h_k04 | `REVLIS REVIR ETAG` | invalid（空 raw） | invalid（1024 completion 截断） |
+| h_k07 | `NORTHGATE` | pass（漏检） | revise（少空格） |
+| caught / usable | — | 1/4 / False | **2/4 / True** |
+
+- 加强内容：逐字段对照证据重算并核对单位/方向/顺序/空格；证据不足或任何不一致必须 revise；禁止只凭答案表面合理就 pass；输出仍严格 JSON；新增硬格式规则“题面要求单词间单个空格且候选无空格 → revise”。
+- **hard-v1 全量复跑**（新 run `hard_runs/20261226_232724`，默认 Phase 1 + P0-B + v4d）：**39/42 = 92.86%**（code 7/7、crypto 5/7、file 7/7、reasoning 7/7、table 6/7、web 7/7）；avg rounds 6.071 / avg tok 31,230.4 / total tok 1,311,677 / avg elapsed 23.304s / wall 266.187s。verify 42（pass 38 / revise 3 / error 1），**corrected_used 2**：`h_w06` `33.2→33.20` 改对；`h_k04` revise 后仍是错串；`h_f03` revise 无 corrected。相对基线 `224425` 38/42 +1 题，相对 G4 40/42 -1 题（`h_k02` 模型执行 `listdir('..')` 被 strict sandbox 拦截后把 `PermissionError...` 当答案，verify 仅剩 1.5s 超时）。不宣称架构稳定提升。
+- **冻结集数据疑点（只记录不改）**：`h_t05` 题面数据算得 `3.58`、冻结答案为 `14.25`；`h_k04` 题面步骤推得 `REVLIS REVIR ETAG`、冻结答案为 `SILVER RIVER GATE`。verifier 对两者判 pass 合理；后续需新版本 hard-v2 才能重制。
+
 **耗时口径提醒**：以上均为本地快代理成绩，**本地快代理 4.97s/题（复跑 3.83s/题）不可外推到线上**
 （线上单轮约 17s；P0-3 已加 60s 剩余预算安全阀，纯格式题不再触发契约模型调用，
 但线上总耗时与超时率需在线上代理实测）。

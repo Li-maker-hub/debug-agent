@@ -241,6 +241,23 @@ hard-v1 冻结卷（42 题）上按 `HB_SAMPLES=1 HB_MODEL_ROUTING=0` 实跑四�
 - **h_k07 题面核查**：题面明确要求“输出解密后的英文短语（大写，**单词间单个空格**）”，baseline 模型输出 `NORTHGATE` 属模型输出格式错误；**不改 grader/answers**，仅记录。
 - **单测**：`tests/test_phase2_fixes.py` 5 条（通用样例 `10→20`→`20`、`甲->3.5`→`3.5`、`x=>1,234`→`1,234`、非数值/无箭头不变、题面要求箭头保留）。
 
+### Phase 2 收尾：Verifier 抓错离线诊断（P0-C，2026-12-26）
+
+- **工具**：`scripts/verifier_probe.py` 直接对“已知错答案”调 `VERIFIER_PROMPT`（温度 0、单次、不跑整卷），从 hard run 的 `debug/summary_*.json` 取题面 + 重建证据 digest + 被判错候选，输出 markdown 到 `evals/diagnostics/verifier_probe_<ts>.md`，标出 `漏检（pass）` 并给出 `judge_probe`（caught≥2 才 usable）。输入构造/解析/judge 有 `tests/test_verifier_probe.py` 4 条单测（mock 返回）。
+- **默认样本**：`h_w05,h_t05,h_k04,h_k07`（`evals/hard_runs/20261226_224425` 的 4 道失败题）。
+- **加强 prompt 前后**（`VERIFIER_PROMPT` 已加入：逐字段对照证据重算并核对单位/方向/顺序/空格、证据不足或任何不一致必须 revise、禁止只凭表面合理 pass、严格 JSON；硬格式规则“题面要求单词间单个空格而候选无空格必须 revise”）：
+
+| 题号 | 已知错候选 | 初版 `verifier_v1`（`diagnostics/verifier_probe_20261226_232133.md`） | 加强 `verifier_v4d`（`diagnostics/verifier_probe_20261226_232713.md`） |
+|---|---|---|---|
+| h_w05 | `无法确定` | revise（corrected_used=True，`172→156`） | revise（corrected_used=True） |
+| h_t05 | `3.58` | pass（漏检） | pass（漏检） |
+| h_k04 | `REVLIS REVIR ETAG` | invalid（空 raw） | invalid（推理耗尽 1024 completion 预算，JSON 截断） |
+| h_k07 | `NORTHGATE` | pass（漏检） | revise（`missing single space between words`） |
+| 合计 caught / usable | — | **1/4；False** | **2/4；True** |
+
+- **hard-v1 全量复跑**（默认 Phase 1 配置 + P0-B + v4d，新 run `evals/hard_runs/20261226_232724`）：**39/42 = 92.86%**，平均轮次 6.071，平均 Token 31,230.4，总 Token 1,311,677，平均耗时 23.304s，wall 266.187s；分类 code 7/7、crypto 5/7、file 7/7、reasoning 7/7、table 6/7、web 7/7。verify 42 次触发（pass 38 / revise 3 / error 1），**corrected_used=2**（此前所有 run 为 0）：`h_w06` 由 `33.2` 修为 `33.20`（有效）；`h_k04` revise 仅删除标签得同一错串 `REVLIS REVIR ETAG`（未改对）；`h_f03` revise 无 corrected 保持原答案（判对）。相对冻结基线 `224425` 的 38/42 为 +1 题（`h_w05`、`h_k07` 本 run 通过），但相对全开 G4 的 40/42 为 -1 题：`h_k02` 本 run 模型在 `run_python` 里 `listdir('..')` 触发 strict sandbox 拦截后把错误文本当答案，且 verify 撞到剩余 wall 预算 1.5s 超时（`verdict=error`），属该题模型行为/沙箱边界样本而非 verifier prompt 回退。**不把 92.86% 宣传为架构提升**（与 G1 39/42 持平）。
+- **冻结答案与题面矛盾诊断（不改冻结集）**：`h_t05` 按题面数据 B1 2022 合计 1674、2023 合计 1734，`(1734-1674)/1674*100=3.58`，而冻结 `answers.jsonl` 为 `14.25`（numeric tol 0.05）；verifier 对 `3.58` 判 pass 是合理重算，属冻结答案疑似有误。`h_k04` 按题面步骤 Base64→列换位得 `SILVERRIVERGATE`，题面又说逐词反转，则明文应为 `REVLIS REVIR ETAG`，而冻结答案为 `SILVER RIVER GATE`；`draft_answers.md` 的推导与明文计算矛盾。两者均记录为 hard-v1 已知缺陷，按约束不改 `evals/hard/`，后续如重制只能另起 hard-v2。
+
 ## Known limitations
 
 - strict 沙箱（AST/正则黑名单 + 进程内 audit hook）只用于防误操作，**不是安全边界**；真正隔离需要容器或受限用户。
