@@ -1694,6 +1694,7 @@ class Round6CryptoAndTimeoutRegressionTests(unittest.TestCase):
                 "model_unavailable": True,
             }
             printed = []
+            logs = []
 
             def fake_print(*args, **kwargs):
                 printed.append(" ".join(str(a) for a in args))
@@ -1703,13 +1704,18 @@ class Round6CryptoAndTimeoutRegressionTests(unittest.TestCase):
                         dsh_loop, "run_agent",
                         return_value=("模型服务超时，无法完成推理（model_unavailable）", [], trace_path, gate),
                     ), \
+                    mock.patch.object(agent, "log", side_effect=lambda msg, *a, **k: logs.append(str(msg))), \
                     mock.patch("builtins.print", side_effect=fake_print), \
                     mock.patch.object(sys.stdout, "flush", lambda: None):
                 rc = agent.main()
         self.assertEqual(rc, 0)
-        output = "\n".join(printed)
-        self.assertIn('"type": "model_unavailable"', output)
-        self.assertIn("模型服务超时", output)
+        lines = "\n".join(printed).splitlines()
+        self.assertEqual(len(lines), 3)
+        payload = json.loads(lines[1])
+        self.assertEqual(set(payload.keys()), {"answer", "outputs", "trace"})
+        self.assertNotIn("error", payload)
+        self.assertIn("模型服务超时", payload["answer"])
+        self.assertTrue(any('"type": "model_unavailable"' in m for m in logs))
 
 
 class Round7IPv4PreferenceTests(unittest.TestCase):

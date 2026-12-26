@@ -58,17 +58,22 @@ def main() -> int:
         "outputs": outputs,
         "trace": str(trace_path.resolve()),
     }
+    # The runner protocol allows exactly these three fields in <hb_result>.
+    # Keep failure diagnostics on stderr instead of adding a fourth JSON key.
+    error_info: Dict[str, Any] | None = None
     if gate_report.get("model_unavailable"):
-        result["error"] = {
+        error_info = {
             "type": "model_unavailable",
             "message": "model service timeout or failure; no model response succeeded",
             "reasons": list(gate_report.get("reasons") or []),
         }
     elif gate_report.get("submission_blocked") or not gate_report.get("ok"):
-        result["error"] = {
+        error_info = {
             "type": "submission_gate_failed",
             "reasons": list(gate_report.get("reasons") or []),
         }
+    if error_info is not None:
+        log("submission status: " + json.dumps(error_info, ensure_ascii=False))
     print(settings.hb_open)
     print(json.dumps(result, ensure_ascii=False))
     print(settings.hb_close)

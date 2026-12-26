@@ -125,10 +125,9 @@ class StdoutEnvelopeInvariantTests(unittest.TestCase):
         self.assertEqual(lines[0], "<hb_result>")
         self.assertEqual(lines[2], "</hb_result>")
         data = json.loads(lines[1])
-        self.assertIn("answer", data)
-        self.assertIn("outputs", data)
-        self.assertIn("trace", data)
-        self.assertIn("error", data)
+        self.assertEqual(set(data.keys()), {"answer", "outputs", "trace"})
+        self.assertIn("FATAL", err.getvalue())
+        self.assertIn("submission_gate_failed", err.getvalue())
 
 
 class TraceWriterInvariantTests(unittest.TestCase):
