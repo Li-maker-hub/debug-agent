@@ -35,7 +35,8 @@ python agent.py --baseurl <url> --key <token> prompt "<task>"
 - `dsh/` 核心包：`dsh/config.py`、`dsh/loop.py`、`dsh/model.py`、`dsh/decision.py`、`dsh/answer.py`、`dsh/memory.py`、`dsh/fetching.py`、`dsh/workspace.py`、`dsh/sandbox.py`、`dsh/tools.py`、`dsh/providers.py`、`dsh/skills.py`、`dsh/net.py`、`dsh/textutil.py`、`dsh/trace.py`、`dsh/prompts.py`、`dsh/agent_contract.py`。
 - `skills/`：10 个 playbook + 2 个 provider；示例：`skills/searxng_search/skill.json`、`skills/searxng_search/provider.py`、`skills/crypto_cipher/skill.json`、`skills/attachment_clues/ocr.py`、`skills/attachment_clues/rec.onnx`。
 - `tests/test_agent_core.py`、`tests/test_invariants.py`、`tests/fixtures/minimal_loop_trace.json`。
-- `dsh_agent.cmd`、`dsh_agent.exe`、`launcher.cs`、`tools/crypto_cli.cpp`、`tools/crypto_cli.exe`、`README.md`、`CHANGELOG.md`。
+- 入口：`dsh_agent.cmd`（调用 `agent.py`）与 `dsh_agent.exe`（由 `tools/launcher.cs` 编译的启动器）。
+- `tools/launcher.cs`、`tools/crypto_cli.cpp`、`tools/crypto_cli.exe`、`README.md`、`CHANGELOG.md`。
 
 ## 运行契约与产物
 
@@ -73,6 +74,6 @@ python -m unittest discover -s tests
 ## Known limitations
 
 - strict 沙箱（AST/正则黑名单 + 进程内 audit hook）只用于防误操作，**不是安全边界**；真正隔离需要容器或受限用户。
-- 本地 OCR：`skills/attachment_clues/ocr.py` + `skills/attachment_clues/rec.onnx`（PP-OCR rec 模型）。
+- 本地 OCR：`skills/attachment_clues/ocr.py` + `skills/attachment_clues/rec.onnx`（PP-OCR rec 模型）；`skills/attachment_clues/rec.onnx` 的 SHA-256：`48fc40f24f6d2a207a2b1091d3437eb3cc3eb6b676dc3ef9c37384005483683b`。
 - 历史迭代日志中的分数、Token 与评测结论来自内部实验目录，未随本仓库提供，不可复现；详见 `CHANGELOG.md`。
 - FetchService 通过 owner 回指 ToolExecutor，债务待解。
