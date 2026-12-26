@@ -457,6 +457,25 @@ def strict_output_format_issue(answer: str, prompt: str) -> str:
     return ""
 
 
+def _ends_with_unfinished_truncation(
+    raw_candidate: str,
+    normalized_candidate: str,
+    normalized_full: str,
+) -> bool:
+    """True only when a prefix stops at an ellipsis or in the middle of a word."""
+    raw = str(raw_candidate or "").strip()
+    if re.search(r"(?:\.{3,}|…)\s*[\"'”’)\]]*\s*$", raw):
+        return True
+    if not normalized_candidate or not normalized_full.startswith(normalized_candidate):
+        return False
+    # A complete word is followed by whitespace/punctuation (or ends the text);
+    # a mid-word cut is followed immediately by another ASCII word character.
+    if not re.search(r"[A-Za-z0-9]$", normalized_candidate):
+        return False
+    rest = normalized_full[len(normalized_candidate):]
+    return bool(rest and re.match(r"[A-Za-z0-9]", rest[0]))
+
+
 def detect_truncated_long_answer(
     answer: str,
     prompt: str,
@@ -465,7 +484,7 @@ def detect_truncated_long_answer(
     gate_warnings: Sequence[str] = (),
     root: Optional[Path] = None,
 ) -> str:
-    """Detect a much shorter copied/truncated answer when a long complete result exists."""
+    """Detect an answer that is a visibly cut-off prefix of a long tool result."""
     ans = str(answer or "").strip()
     if not ans or is_abstain_answer(ans):
         return ""
@@ -485,14 +504,8 @@ def detect_truncated_long_answer(
     na = norm(ans)
     if len(na) < 20:
         return ""
-    asks_long_text = bool(re.search(
-        r"全文|完整(?:明文|文本|内容|字符串|结果|代码|文章)|长(?:文本|字符串|答案)|整段|整篇|"
-        r"plaintext|full\s+text|entire\s+(?:text|message|string)|long\s+(?:text|string|answer)",
-        p, re.I,
-    ))
-    concise_warn = "concise_mode_violation" in {str(w) for w in (gate_warnings or ())}
 
-    def candidate_issue(candidate: str, source: str, allow_nonprefix: bool) -> str:
+    def candidate_issue(candidate: str, source: str) -> str:
         c = str(candidate or "").strip()
         if len(c) < 1000 or len(ans) >= 0.10 * len(c):
             return ""
@@ -505,12 +518,16 @@ def detect_truncated_long_answer(
         if markup > 3:
             return ""
         nc = norm(c)
-        prefix_match = bool(na and len(na) >= 20 and nc.startswith(na[: max(20, int(len(na) * 0.9))]))
-        if prefix_match:
-            return f"{source} result is {len(c)} chars while answer is {len(ans)} chars (<10%); looks truncated"
-        if allow_nonprefix and (concise_warn or asks_long_text):
-            return f"{source} result is {len(c)} chars while answer is {len(ans)} chars (<10%)"
-        return ""
+        # Reject only a true truncated prefix.  A short complete phrase that
+        # merely appears somewhere inside a long dump must not be flagged.
+        if not nc.startswith(na):
+            return ""
+        if not _ends_with_unfinished_truncation(ans, na, nc):
+            return ""
+        return (
+            f"{source} result is {len(c)} chars while answer is {len(ans)} chars (<10%); "
+            "truncated prefix ends mid-word/ellipsis"
+        )
 
     for entry in reversed(list(tool_outputs or [])[-12:]):
         if not isinstance(entry, dict) or not entry.get("ok", True):
@@ -523,7 +540,7 @@ def detect_truncated_long_answer(
             text = re.split(r"\n\[stderr\]\n", text, maxsplit=1)[0]
             text = re.sub(r"\n\[exit_code=-?\d+\]\s*$", "", text)
         text = re.sub(r"^\[Time note:[^\n]*\]\s*", "", text)
-        issue = candidate_issue(text, name, allow_nonprefix=True)
+        issue = candidate_issue(text, name)
         if issue:
             return issue
     if root is not None:
@@ -546,9 +563,7 @@ def detect_truncated_long_answer(
                     text = pth.read_text(encoding="utf-8", errors="ignore")
                 except Exception:
                     continue
-                # Workspace files are input fixtures too; require the answer to
-                # actually be a prefix of the file (proving it holds the result).
-                issue = candidate_issue(text, f"workspace file {pth.name}", allow_nonprefix=False)
+                issue = candidate_issue(text, f"workspace file {pth.name}")
                 if issue:
                     return issue
         except Exception as exc:

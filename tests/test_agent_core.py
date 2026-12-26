@@ -2328,5 +2328,52 @@ class Round9RoundBudgetTests(unittest.TestCase):
         self.assertTrue(any("web-only" in note for note in web_notes))
 
 
+class TruncatedLongAnswerGateTests(unittest.TestCase):
+    PROMPT = "Decode this ciphertext and output only the uppercase plaintext (keep spaces)."
+
+    def _long_dump(self, head: str = "") -> str:
+        lines = []
+        if head:
+            lines.append(head)
+        for i in range(45):
+            letters = " ".join(chr(65 + ((i * 7 + j * 3) % 26)) for j in range(12))
+            lines.append(f"{i:02d} {letters}")
+        text = "\n".join(lines)
+        self.assertGreater(len(text), 1000)
+        return text
+
+    def _issue(self, answer: str, tool_text: str) -> str:
+        contract = derive_output_contract(self.PROMPT)
+        return dsh_answer.detect_truncated_long_answer(
+            answer,
+            self.PROMPT,
+            contract,
+            [{"name": "run_python", "ok": True, "content": tool_text}],
+        )
+
+    def test_complete_uppercase_phrase_inside_long_dump_is_not_truncated(self):
+        phrase = "ALPHA BRAVO CHARLIE DELTA ECHO"
+        text = self._long_dump() + "\n" + phrase + "\n" + self._long_dump()
+        self.assertEqual(self._issue(phrase, text), "")
+
+    def test_complete_word_prefix_is_not_truncated_without_ellipsis(self):
+        text = self._long_dump("ALPHA BRAVO CHARLIE DELTA ECHO")
+        self.assertEqual(self._issue("ALPHA BRAVO CHARLIE DELTA", text), "")
+
+    def test_midword_prefix_is_rejected_as_truncated(self):
+        text = self._long_dump("ALPHA BRAVO CHARLIE DELTA ECHO")
+        issue = self._issue("ALPHA BRAVO CHARLIE DEL", text)
+        self.assertIn("truncated prefix", issue)
+
+    def test_ellipsis_prefix_is_rejected_as_truncated(self):
+        text = self._long_dump("ALPHA BRAVO CHARLIE DELTA ECHO")
+        issue = self._issue("ALPHA BRAVO CHARLIE DELTA…", text)
+        self.assertIn("truncated prefix", issue)
+
+    def test_non_prefix_midword_fragment_is_not_rejected(self):
+        text = self._long_dump() + "\nALPHA BRAVO CHARLIE DELTA ECHO\n"
+        self.assertEqual(self._issue("ALPHA BRAVO CHARLIE DEL", text), "")
+
+
 if __name__ == "__main__":
     unittest.main()
