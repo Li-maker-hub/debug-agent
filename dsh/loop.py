@@ -50,7 +50,6 @@ from .config import (
 )
 from .decision import (
     DecisionRecorder,
-    _apply_web_route_budget,
     _extend_round_caps_after_evidence,
 )
 from .model import (
@@ -353,11 +352,8 @@ class RunState:
     budgets: Dict[str, Any] = field(default_factory=dict)
     effective_max_rounds: int = MAX_ROUNDS
     effective_max_web_rounds: int = MAX_WEB_ROUNDS
-    chosen_playbooks: List[str] = field(default_factory=list)
-    route_result: Dict[str, Any] = field(default_factory=dict)
     contract: Any = None
     memory: Any = None
-    require_tool_round: bool = False
     needs_tool_round: bool = False
     tool_round_done: bool = False
     today: str = ""
@@ -421,26 +417,13 @@ class AgentLoop:
         st.budgets = st.task_score.get("budgets") or {}
         st.effective_max_rounds = max(1, int(st.budgets.get("max_rounds") or MAX_ROUNDS))
         st.effective_max_web_rounds = max(1, int(st.budgets.get("max_web_rounds") or MAX_WEB_ROUNDS))
-        st.chosen_playbooks, st.route_result = st.decision.choose_playbooks(
-            max_skills=max(1, int(st.budgets.get("max_playbooks") or 2))
-        )
-        # web_research / multi_site routes get a 16-round research budget
-        # (medium baseline is 14); update the same budgets dict so jev_route logs it.
-        _apply_web_route_budget(st.budgets, st.chosen_playbooks)
-        st.effective_max_rounds = max(1, int(st.budgets.get("max_rounds") or st.effective_max_rounds))
-        st.effective_max_web_rounds = max(1, int(st.budgets.get("max_web_rounds") or st.effective_max_web_rounds))
         st.contract = derive_output_contract(st.prompt)
         st.memory = WorkingMemory(st.prompt, st.contract)
-        st.require_tool_round = any(
-            bool((SKILL_REGISTRY["playbooks"].get(p) or {}).get("require_tool_round"))
-            for p in st.chosen_playbooks
-        )
-        st.needs_tool_round = bool(
-            st.require_tool_round or task_requires_tool(st.prompt) or _has_visual_attachment(st.prompt)
-        )
+        # 原 crypto_cipher/skill.json 的必须工具轮标记因自动路由移除而恒 False；密码类关键词已由 task_requires_tool 覆盖
+        st.needs_tool_round = bool(task_requires_tool(st.prompt) or _has_visual_attachment(st.prompt))
         st.tool_round_done = False
         st.today = (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%Y-%m-%d")
-        st.skill_block = skills_prompt_block(st.prompt, st.chosen_playbooks)
+        st.skill_block = skills_prompt_block(st.prompt)
         st.tools_for_task = TOOLS
         st.base_system_prompt = SYSTEM_PROMPT.replace("{tool_probe}", _probe_local_tool_status())
         if st.skill_block:
@@ -451,9 +434,8 @@ class AgentLoop:
         log(f"skills_loaded={list(SKILL_REGISTRY['playbooks'].keys())} providers={list(SKILL_REGISTRY['providers'].keys())}")
         log(
             "jev_route=" + json.dumps({
-                "selected": st.chosen_playbooks,
-                "routing_score": st.route_result.get("routing_score"),
-                "routing_method": st.route_result.get("routing_method"),
+                "selected": [],
+                "routing_method": "on_demand_index",
                 "complexity": st.task_score.get("label"),
                 "budgets": st.budgets,
                 "needs_tool_round": st.needs_tool_round,

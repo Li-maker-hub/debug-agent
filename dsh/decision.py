@@ -42,7 +42,6 @@ from .config import (
     TOOL_USEFULNESS_LOW,
     TOOL_USEFULNESS_MIN_CHARS,
     TOOL_USEFULNESS_PER_EVIDENCE,
-    WEB_ROUTE_MAX_ROUNDS,
     log,
 )
 from .tools import ToolResult
@@ -50,16 +49,6 @@ from .tools import ToolResult
 def _tool_result_failed(text: str) -> bool:
     """Single-source wrapper around classify_tool_result (no duplicate rules)."""
     return not bool(classify_tool_result(text).get("ok"))
-
-def _apply_web_route_budget(budgets: Dict[str, Any], chosen_playbooks: Sequence[str]) -> None:
-    """Give web_research/multi_site routes a 16-round research budget."""
-    if any(name in ("web_research", "multi_site") for name in chosen_playbooks):
-        budgets["max_rounds"] = max(
-            int(budgets.get("max_rounds") or 0), min(MAX_ROUNDS, WEB_ROUTE_MAX_ROUNDS)
-        )
-        budgets["max_web_rounds"] = max(
-            int(budgets.get("max_web_rounds") or 0), min(MAX_WEB_ROUNDS, WEB_ROUTE_MAX_ROUNDS)
-        )
 
 def _extend_round_caps_after_evidence(
     step: int,
@@ -158,39 +147,6 @@ class DecisionRecorder:
             }
         self._record("score", question="task_complexity", score=round(score, 3), label=label, budgets=budgets)
         return {"score": score, "label": label, "budgets": budgets}
-
-    def choose_playbooks(self, max_skills: int = 2) -> Tuple[List[str], Dict[str, Any]]:
-        """Deprecated: on-demand skill selection with no automatic playbook injection.
-
-        The model reads a compact one-line-per-skill index and expands the
-        matching playbook with ``use_skill(name)``.  Lexical auto-routing was
-        removed, so this always returns no preselected playbook and a fixed
-        ``on_demand_index`` result; ``max_skills`` is kept for signature
-        compatibility with existing callers and telemetry.
-        """
-        selected: List[str] = []
-        result: Dict[str, Any] = {
-            "choice": "none",
-            "routing_score": 0.0,
-            "routing_method": "on_demand_index",
-            "selected": [],
-            "probabilities": {},
-            "scores": {},
-            "reason": "automatic lexical routing disabled; model loads skills on demand with use_skill(name)",
-        }
-        self.loaded_skills = selected
-        self._record(
-            "choice",
-            question="Which skill playbook should be injected automatically?",
-            selected=selected,
-            choice=result.get("choice"),
-            routing_score=result.get("routing_score"),
-            routing_method=result.get("routing_method"),
-            reason=result.get("reason"),
-            probabilities=result.get("probabilities"),
-            scores=result.get("scores"),
-        )
-        return selected, result
 
     def after_tools(self, results: Sequence[Tuple[str, str, int]]) -> Dict[str, Any]:
         self.step += 1

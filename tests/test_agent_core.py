@@ -1316,17 +1316,11 @@ class Round5TwentyTaskRegressionTests(unittest.TestCase):
             self.assertIn("directory not found", out)
             self.assertTrue(classify_tool_result(out)["ok"], out)
 
-    def test_playbook_routing_is_on_demand_index(self):
-        with tempfile.TemporaryDirectory() as td:
-            layer = agent.DecisionRecorder("凯撒密码解密", Path(td) / "decision.jsonl")
-            selected, result = layer.choose_playbooks()
-            self.assertEqual(selected, [])
-            self.assertEqual(result["routing_method"], "on_demand_index")
-            self.assertIn("reason", result)
-            block = agent.skills_prompt_block("任意任务", [])
-            self.assertIn("Skill index", block)
-            self.assertIn("use_skill(name)", block)
-            self.assertIn("attachment_clues", block)
+    def test_skill_index_is_exposed_on_demand(self):
+        block = agent.skills_prompt_block("任意任务", [])
+        self.assertIn("Skill index", block)
+        self.assertIn("use_skill(name)", block)
+        self.assertIn("attachment_clues", block)
 
     def test_crawl_saves_pages_and_index_with_same_domain_bfs(self):
         with tempfile.TemporaryDirectory() as td:
@@ -2151,20 +2145,13 @@ class Round9StrictSandboxTests(unittest.TestCase):
 
 
 class Round9RoundBudgetTests(unittest.TestCase):
-    def test_medium_budget_and_web_route_override(self):
+    def test_medium_prompt_gets_14_rounds(self):
         layer = agent.DecisionRecorder("计算这份表格并验证步骤。", Path(tempfile.mkdtemp()) / "jev.jsonl")
         # Make the prompt clearly medium: keyword + >120 CJK chars, short of hard.
         layer.prompt = "计算这份表格并验证步骤。" + "数据" * 140
         score = layer.score_task()
         self.assertEqual(score["label"], "medium")
         self.assertEqual(score["budgets"]["max_rounds"], 14)
-        budgets = dict(score["budgets"])
-        agent._apply_web_route_budget(budgets, ["web_research"])
-        self.assertEqual(budgets["max_rounds"], 16)
-        budgets2 = {"max_rounds": 14, "max_web_rounds": 14}
-        agent._apply_web_route_budget(budgets2, ["multi_site"])
-        self.assertEqual(budgets2["max_rounds"], 16)
-        self.assertEqual(budgets2["max_web_rounds"], 16)
 
     def test_cap_allows_one_wrapup_step_before_finalizer(self):
         prompt = "请解释一下这个原理。"

@@ -89,7 +89,6 @@ from dsh.config import (  # noqa: E402
 )
 from dsh.decision import (  # noqa: E402
     DecisionRecorder,
-    _apply_web_route_budget,
     _extend_round_caps_after_evidence,
     _tool_result_failed,
 )
