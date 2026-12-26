@@ -19,9 +19,17 @@ import requests
 from bs4 import BeautifulSoup, NavigableString
 
 from .config import (
+    DEAD_HOST_COOLDOWN_S,
+    FETCH_RETRY_BACKOFF_S,
     MAX_FETCH_CHARS,
     MAX_SEARCH_QUERIES,
     MAX_TOOL_RESULT_CHARS,
+    MIRROR_COOLDOWN_S,
+    READER_CONNECT_TIMEOUT_S,
+    READER_TIMEOUT_S,
+    SEARCH_FALLBACK_TIMEOUT_S,
+    SEARCH_TIMEOUT_CJK_S,
+    SEARCH_TIMEOUT_S,
     log,
 )
 from .net import (
@@ -149,7 +157,7 @@ class FetchService:
         got: Dict[str, List[Dict[str, str]]] = {}
         # Hard wall-clock cap: one slow/blocked provider must not stretch
         # the whole search round (e.g. captcha pages or hung connections).
-        primary_budget = 10.5 if cjk else 11.5
+        primary_budget = SEARCH_TIMEOUT_CJK_S if cjk else SEARCH_TIMEOUT_S
         got = run_jobs_bounded(primary, timeout=primary_budget)
         for name in order:
             self._note_provider_result(name, bool(got.get(name)))
@@ -194,7 +202,7 @@ class FetchService:
             fb = [(name, fn) for name, fn in fb if self._provider_available(name)]
             try:
                 fb_jobs = fb
-                for fname, res2 in run_jobs_bounded(fb_jobs, timeout=5.2).items():
+                for fname, res2 in run_jobs_bounded(fb_jobs, timeout=SEARCH_FALLBACK_TIMEOUT_S).items():
                     self._note_provider_result(fname, bool(res2))
                     add_results(res2 or [])
             except Exception:
@@ -609,7 +617,7 @@ class FetchService:
                         or "timed out" in msg or "connection" in msg or "reset" in msg
                     )
                     if attempt == 0 and transient:
-                        time.sleep(0.35)
+                        time.sleep(FETCH_RETRY_BACKOFF_S)
                         continue
                     break
             if last_exc is not None:
@@ -620,7 +628,7 @@ class FetchService:
             text_exc = str(exc).lower()
             timed_out = isinstance(exc, requests.exceptions.Timeout) or "timed out" in text_exc
             if timed_out and is_archive_mirror(url):
-                self.owner.mirror_timeout_until = time.time() + 180
+                self.owner.mirror_timeout_until = time.time() + MIRROR_COOLDOWN_S
             # Do NOT cache transient read/connection failures and do NOT mark
             # a host dead after a timeout: in multi-URL fetches the host is
             # clearly alive, and the model/user may legitimately retry later.
@@ -628,7 +636,7 @@ class FetchService:
             if not timed_out and not isinstance(exc, requests.exceptions.ConnectionError):
                 try:
                     jina_url = "https://r.jina.ai/" + url
-                    rr = requests.get(jina_url, headers={"User-Agent": PC_UA, "Accept": "text/plain"}, timeout=(2.5, 7.0))
+                    rr = requests.get(jina_url, headers={"User-Agent": PC_UA, "Accept": "text/plain"}, timeout=(READER_CONNECT_TIMEOUT_S, READER_TIMEOUT_S))
                     if rr.status_code == 200 and len(rr.text.strip()) > 150:
                         txt = f"URL: {url}\n[via reader fallback]\n\n{rr.text.strip()}"
                         txt = self._filter_focus(txt, focus, max_chars)
@@ -678,11 +686,11 @@ class FetchService:
         final_url = resp["final_url"]
         if status >= 400:
             if status in (401, 403, 412, 429, 451):
-                self.owner.dead_hosts[host_key] = time.time() + 180
+                self.owner.dead_hosts[host_key] = time.time() + DEAD_HOST_COOLDOWN_S
             elif status >= 500:
                 self.owner._host_failure_counts[host_key] = self.owner._host_failure_counts.get(host_key, 0) + 1
                 if self.owner._host_failure_counts[host_key] >= 2:
-                    self.owner.dead_hosts[host_key] = time.time() + 180
+                    self.owner.dead_hosts[host_key] = time.time() + DEAD_HOST_COOLDOWN_S
             out = f"HTTP {status} for {final_url}\n(blocked/not found; try another source or search result)"
             if client_redirects:
                 out += "\n(client redirect: " + " -> ".join(client_redirects) + ")"
@@ -699,7 +707,7 @@ class FetchService:
         if req_path and not fin_path:
             # Requested a specific page but landed on the site homepage — usually
             # a login wall / anti-bot redirect. Don't waste more rounds here.
-            self.owner.dead_hosts[host_key] = time.time() + 180
+            self.owner.dead_hosts[host_key] = time.time() + DEAD_HOST_COOLDOWN_S
             out = (
                 f"FETCH BLOCKED for {url}: redirected to homepage ({final_url}) — likely login wall or "
                 "anti-bot redirect. Do not retry this domain; use another source, a cached mirror, or "
@@ -837,7 +845,7 @@ class FetchService:
                     "stop fetching more pages on this template/domain — go to search snippets, "
                     "an alternate source, or report unavailable.)\n"
                 )
-                self.owner.dead_hosts[host_key] = time.time() + 180
+                self.owner.dead_hosts[host_key] = time.time() + DEAD_HOST_COOLDOWN_S
             else:
                 self.owner._seen_short_pages[page_hash] = final_url
         return header + "\n" + self._filter_focus(body, focus, max_chars)

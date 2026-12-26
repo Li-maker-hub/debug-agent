@@ -12,6 +12,14 @@ import re
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, List, Optional, Sequence
 
+from .config import (
+    ANSWER_OVERLAP_MIN,
+    ANSWER_PROB_HONEST_UNCERTAIN_CAP,
+    ANSWER_PROB_MULTI_FIELD_PARTIAL,
+    ANSWER_PROB_OK,
+    ANSWER_PROB_REJECTED,
+)
+
 
 @dataclass
 class OutputContract:
@@ -684,7 +692,7 @@ def classify_uncertainty_state(
         and not contract.numeric_only
         and not contract.json_only
         and not contract.target_unit
-        and answer_overlap < 0.15
+        and answer_overlap < ANSWER_OVERLAP_MIN
     ):
         return "unverified_answer"
     return "verified"
@@ -815,7 +823,7 @@ def validate_answer(
         and not contract.json_only
         and not contract.target_unit
         and script_comparable
-        and answer_overlap < 0.15
+        and answer_overlap < ANSWER_OVERLAP_MIN
     ):
         # Soft lexical-support warning: evidence can be phrased very
         # differently or translated; do not block or trigger a rewrite loop.
@@ -854,11 +862,11 @@ def validate_answer(
         reasons.extend(validate_json_schema(text, prompt_for_contract))
 
     ok = not reasons
-    prob = 0.95 if ok else 0.15
+    prob = ANSWER_PROB_OK if ok else ANSWER_PROB_REJECTED
     if ok and "multi_field_incomplete" in warnings:
-        prob = 0.55
+        prob = ANSWER_PROB_MULTI_FIELD_PARTIAL
     if ok and honest_uncertain:
-        prob = min(prob, 0.7)
+        prob = min(prob, ANSWER_PROB_HONEST_UNCERTAIN_CAP)
     uncertainty_state = classify_uncertainty_state(
         text=text, contract=contract, evidence_count=evidence_count,
         tool_round_done=tool_round_done, needs_tool=needs_tool,

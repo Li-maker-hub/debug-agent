@@ -21,6 +21,8 @@ from .agent_contract import (
     split_requested_fields,
 )
 
+from .config import MEMORY_SNIPPET_CHARS
+
 
 def estimate_tokens(text: str) -> float:
     """Lightweight tokenizer-independent budget estimate."""
@@ -197,7 +199,7 @@ def _salient_web_excerpt(text: str, terms: Sequence[str], max_chars: int = 1000)
             s += 4.0
         if re.search(r"\d", ln):
             s += 1.0
-        if 8 <= len(ln) <= 180:
+        if 8 <= len(ln) <= MEMORY_SNIPPET_CHARS:
             s += 1.0
         elif len(ln) > 260:
             s -= 2.0
@@ -349,7 +351,7 @@ class WorkingMemory:
                     "text": entry_text,
                 })
         else:
-            args_txt = json.dumps(args, ensure_ascii=False)[:180]
+            args_txt = json.dumps(args, ensure_ascii=False)[:MEMORY_SNIPPET_CHARS]
             if name == "run_python":
                 body = _summarize_computation(text, max_chars=560)
             else:
@@ -357,7 +359,7 @@ class WorkingMemory:
             entry_text = f"{args_txt} =>\n{body}" if body else args_txt
             source = str(
                 args.get("path") or args.get("url") or args.get("command") or args.get("query") or name
-            )[:180]
+            )[:MEMORY_SNIPPET_CHARS]
             kind = "file" if name in ("read_file", "write_file", "list_files") else (
                 "computation" if name in ("run_python", "run_command") else "other"
             )

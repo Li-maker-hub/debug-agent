@@ -16,7 +16,35 @@ from .agent_contract import (
     validate_answer,
 )
 
-from .config import ABSOLUTE_MAX_ROUNDS, MAX_ROUNDS, MAX_WEB_ROUNDS, STARTED, log
+from .config import (
+    ABSOLUTE_MAX_ROUNDS,
+    ACTION_CONFIDENCE_DEFAULT,
+    ACTION_CONFIDENCE_SWITCH,
+    COMPLEXITY_BASE,
+    COMPLEXITY_HARD_AT,
+    COMPLEXITY_KEYWORD_BONUS,
+    COMPLEXITY_LENGTH_BONUS_MAX,
+    COMPLEXITY_LENGTH_DIVISOR_CHARS,
+    COMPLEXITY_LONG_TEXT_BONUS,
+    COMPLEXITY_MEDIUM_AT,
+    HARD_MAX_PLAYBOOKS,
+    MAX_ROUNDS,
+    MAX_WEB_ROUNDS,
+    MEDIUM_MAX_PLAYBOOKS,
+    MEDIUM_MAX_ROUNDS,
+    MEDIUM_MAX_WEB_ROUNDS,
+    ROUND_CAP_EXTENSION,
+    SIMPLE_MAX_PLAYBOOKS,
+    SIMPLE_MAX_ROUNDS,
+    SIMPLE_MAX_WEB_ROUNDS,
+    STARTED,
+    TOOL_USEFULNESS_BASE,
+    TOOL_USEFULNESS_LOW,
+    TOOL_USEFULNESS_MIN_CHARS,
+    TOOL_USEFULNESS_PER_EVIDENCE,
+    WEB_ROUTE_MAX_ROUNDS,
+    log,
+)
 from .tools import ToolResult
 
 def _tool_result_failed(text: str) -> bool:
@@ -27,10 +55,10 @@ def _apply_web_route_budget(budgets: Dict[str, Any], chosen_playbooks: Sequence[
     """Give web_research/multi_site routes a 16-round research budget."""
     if any(name in ("web_research", "multi_site") for name in chosen_playbooks):
         budgets["max_rounds"] = max(
-            int(budgets.get("max_rounds") or 0), min(MAX_ROUNDS, 16)
+            int(budgets.get("max_rounds") or 0), min(MAX_ROUNDS, WEB_ROUTE_MAX_ROUNDS)
         )
         budgets["max_web_rounds"] = max(
-            int(budgets.get("max_web_rounds") or 0), min(MAX_WEB_ROUNDS, 16)
+            int(budgets.get("max_web_rounds") or 0), min(MAX_WEB_ROUNDS, WEB_ROUTE_MAX_ROUNDS)
         )
 
 def _extend_round_caps_after_evidence(
@@ -52,16 +80,16 @@ def _extend_round_caps_after_evidence(
     ):
         return effective_max_rounds, effective_max_web_rounds, notes
     if step + 1 >= effective_max_rounds and effective_max_rounds < ABSOLUTE_MAX_ROUNDS:
-        new_round_cap = min(ABSOLUTE_MAX_ROUNDS, effective_max_rounds + 6)
+        new_round_cap = min(ABSOLUTE_MAX_ROUNDS, effective_max_rounds + ROUND_CAP_EXTENSION)
         notes.append(
-            f"extended research rounds to {new_round_cap} (+6) "
+            f"extended research rounds to {new_round_cap} (+{ROUND_CAP_EXTENSION}) "
             "after last 2 steps had fresh evidence"
         )
         effective_max_rounds = new_round_cap
     if web_only_streak >= effective_max_web_rounds and effective_max_web_rounds < ABSOLUTE_MAX_ROUNDS:
-        new_web_cap = min(ABSOLUTE_MAX_ROUNDS, effective_max_web_rounds + 6)
+        new_web_cap = min(ABSOLUTE_MAX_ROUNDS, effective_max_web_rounds + ROUND_CAP_EXTENSION)
         notes.append(
-            f"extended web-only rounds to {new_web_cap} (+6) "
+            f"extended web-only rounds to {new_web_cap} (+{ROUND_CAP_EXTENSION}) "
             "after last 2 steps had fresh evidence"
         )
         effective_max_web_rounds = new_web_cap
@@ -103,27 +131,31 @@ class DecisionRecorder:
 
     def score_task(self) -> Dict[str, Any]:
         p = self.prompt or ""
-        score = 0.15
-        score += min(0.35, len(p) / 4000.0)
+        score = COMPLEXITY_BASE
+        score += min(COMPLEXITY_LENGTH_BONUS_MAX, len(p) / COMPLEXITY_LENGTH_DIVISOR_CHARS)
         if re.search(r"https?://|\n\s*[-*\d]+[.)]|表格|表单|列表|报表|计算|推导|验证|步骤|代码|密文|多步", p):
-            score += 0.15
+            score += COMPLEXITY_KEYWORD_BONUS
         if len(re.findall(r"[\u4e00-\u9fff]", p)) > 120 or len(p) > 1200:
-            score += 0.15
+            score += COMPLEXITY_LONG_TEXT_BONUS
         score = max(0.0, min(1.0, score))
-        label = "hard" if score >= 0.62 else ("medium" if score >= 0.35 else "simple")
+        label = "hard" if score >= COMPLEXITY_HARD_AT else ("medium" if score >= COMPLEXITY_MEDIUM_AT else "simple")
         # Task score drives concrete runtime budgets instead of being a log-only
         # number: harder/longer tasks get more rounds, more playbook slots and
         # a slightly longer research streak before forced synthesis.
         if label == "hard":
-            budgets = {"max_rounds": MAX_ROUNDS, "max_web_rounds": MAX_WEB_ROUNDS, "max_playbooks": 3}
+            budgets = {"max_rounds": MAX_ROUNDS, "max_web_rounds": MAX_WEB_ROUNDS, "max_playbooks": HARD_MAX_PLAYBOOKS}
         elif label == "medium":
             budgets = {
-                "max_rounds": max(1, min(MAX_ROUNDS, 14)),
-                "max_web_rounds": max(1, min(MAX_WEB_ROUNDS, 14)),
-                "max_playbooks": 3,
+                "max_rounds": max(1, min(MAX_ROUNDS, MEDIUM_MAX_ROUNDS)),
+                "max_web_rounds": max(1, min(MAX_WEB_ROUNDS, MEDIUM_MAX_WEB_ROUNDS)),
+                "max_playbooks": MEDIUM_MAX_PLAYBOOKS,
             }
         else:
-            budgets = {"max_rounds": max(1, min(MAX_ROUNDS, 9)), "max_web_rounds": max(1, min(MAX_WEB_ROUNDS, 8)), "max_playbooks": 2}
+            budgets = {
+                "max_rounds": max(1, min(MAX_ROUNDS, SIMPLE_MAX_ROUNDS)),
+                "max_web_rounds": max(1, min(MAX_WEB_ROUNDS, SIMPLE_MAX_WEB_ROUNDS)),
+                "max_playbooks": SIMPLE_MAX_PLAYBOOKS,
+            }
         self._record("score", question="task_complexity", score=round(score, 3), label=label, budgets=budgets)
         return {"score": score, "label": label, "budgets": budgets}
 
@@ -190,7 +222,7 @@ class DecisionRecorder:
                 # Value comes from structured result signals (snippets/rows/
                 # explicit output), not raw character count.
                 evidence_units = len(re.findall(r"(?m)^(?:URL:|Query:|\[?\d+[\].)]|Snippet:|Title:)", text))
-                useful = min(1.0, 0.55 + 0.15 * evidence_units) if len(text.strip()) >= 20 else 0.2
+                useful = min(1.0, TOOL_USEFULNESS_BASE + TOOL_USEFULNESS_PER_EVIDENCE * evidence_units) if len(text.strip()) >= TOOL_USEFULNESS_MIN_CHARS else TOOL_USEFULNESS_LOW
             usefulness.append(useful)
             details.append({
                 "tool": name, "ok": not failed, "status": status_name,
@@ -220,7 +252,7 @@ class DecisionRecorder:
         )
         self._record("score", question="How useful is the latest tool output?", score=round(avg_useful, 3), details=details)
         action = "switch_strategy" if should_switch else ("continue" if failures < len(results) or not results else "retry")
-        self._record("choice", question="What should the agent do next?", choice=action, confidence=0.8 if should_switch else 0.65)
+        self._record("choice", question="What should the agent do next?", choice=action, confidence=ACTION_CONFIDENCE_SWITCH if should_switch else ACTION_CONFIDENCE_DEFAULT)
         hint = ""
         if failed_names:
             error_hint = ""

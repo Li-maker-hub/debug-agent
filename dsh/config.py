@@ -40,6 +40,57 @@ HARD_DEADLINE_SECONDS = float(os.environ.get("HB_HARD_DEADLINE", "166"))
 STRICT_SANDBOX = (os.environ.get("HB_STRICT_SANDBOX", "1").strip().lower() not in ("0", "false", "no", "off"))
 ALLOW_EXTERNAL_PATHS = (os.environ.get("HB_ALLOW_EXTERNAL_PATHS", "0").strip().lower() in ("1", "true", "yes"))
 
+# ---------------------------------------------------------------------------
+# Decision scoring constants (unitless 0..1 scores / probabilities)
+# ---------------------------------------------------------------------------
+COMPLEXITY_BASE = 0.15  # baseline task-complexity score
+COMPLEXITY_LENGTH_DIVISOR_CHARS = 4000.0  # prompt chars that yield the max length bonus
+COMPLEXITY_LENGTH_BONUS_MAX = 0.35  # cap on the prompt-length bonus
+COMPLEXITY_KEYWORD_BONUS = 0.15  # multi-step / table / code keyword bonus
+COMPLEXITY_LONG_TEXT_BONUS = 0.15  # long-prompt bonus
+COMPLEXITY_HARD_AT = 0.62  # score >= this -> hard label
+COMPLEXITY_MEDIUM_AT = 0.35  # score >= this -> medium label
+MEDIUM_MAX_ROUNDS = 14  # default round cap for medium tasks
+MEDIUM_MAX_WEB_ROUNDS = 14  # web-only round cap for medium tasks
+SIMPLE_MAX_ROUNDS = 9  # default round cap for simple tasks
+SIMPLE_MAX_WEB_ROUNDS = 8  # web-only round cap for simple tasks
+HARD_MAX_PLAYBOOKS = 3  # playbook slots logged for hard tasks
+MEDIUM_MAX_PLAYBOOKS = 3  # playbook slots logged for medium tasks
+SIMPLE_MAX_PLAYBOOKS = 2  # playbook slots logged for simple tasks
+WEB_ROUTE_MAX_ROUNDS = 16  # round cap for web_research/multi_site routes
+ROUND_CAP_EXTENSION = 6  # rounds added once when the last 2 steps had fresh evidence
+
+TOOL_USEFULNESS_BASE = 0.55  # usefulness for a non-empty tool output before evidence units
+TOOL_USEFULNESS_PER_EVIDENCE = 0.15  # added per structured evidence unit
+TOOL_USEFULNESS_MIN_CHARS = 20  # min output length for above-low usefulness, chars
+TOOL_USEFULNESS_LOW = 0.2  # usefulness for successful but very short output
+ACTION_CONFIDENCE_SWITCH = 0.8  # recorded confidence when switching strategy
+ACTION_CONFIDENCE_DEFAULT = 0.65  # recorded confidence for other actions
+
+# Answer validation thresholds/probabilities (unitless 0..1).
+ANSWER_OVERLAP_MIN = 0.15  # min answer/evidence token overlap to count as supported
+ANSWER_PROB_OK = 0.95  # probability when validation passes
+ANSWER_PROB_REJECTED = 0.15  # probability when validation fails
+ANSWER_PROB_MULTI_FIELD_PARTIAL = 0.55  # probability for ok answers with multi_field_incomplete
+ANSWER_PROB_HONEST_UNCERTAIN_CAP = 0.7  # probability cap for honest "cannot determine"
+
+# ---------------------------------------------------------------------------
+# Network / timeout constants (seconds unless noted)
+# ---------------------------------------------------------------------------
+SEARCH_TIMEOUT_S = 11.5  # primary search wall-clock budget for non-CJK queries
+SEARCH_TIMEOUT_CJK_S = 10.5  # primary search wall-clock budget for CJK queries
+SEARCH_FALLBACK_TIMEOUT_S = 5.2  # concurrent fallback-provider budget
+READER_CONNECT_TIMEOUT_S = 2.5  # reader-proxy connect timeout
+READER_TIMEOUT_S = 7.0  # reader-proxy read timeout
+MIRROR_COOLDOWN_S = 180  # archive/mirror timeout cooldown
+DEAD_HOST_COOLDOWN_S = 180  # blocked/failed host cooldown
+FETCH_RETRY_BACKOFF_S = 0.35  # sleep before the single transient fetch retry
+
+# Truncation / preview widths (characters).
+TOOL_ARCHIVE_PREVIEW_CHARS = 180  # chars of tool-output head kept in archived placeholder
+MEMORY_SNIPPET_CHARS = 180  # chars for memory line/arg/source snippets
+PROVIDER_TITLE_CHARS = 180  # max chars for provider result titles
+
 STARTED = time.time()
 _DEBUG_STATE = {"key": ""}
 

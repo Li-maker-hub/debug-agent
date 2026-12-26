@@ -43,6 +43,7 @@ from .config import (
     MAX_WEB_ROUNDS,
     SOFT_DEADLINE_SECONDS,
     STARTED,
+    TOOL_ARCHIVE_PREVIEW_CHARS,
     TRACE_NAME,
     _probe_local_tool_status,
     log,
@@ -256,7 +257,7 @@ def _archive_tool_content(text: str) -> str:
             meta.append(s)
         if len(meta) >= 3:
             break
-    head = re.sub(r"\s+", " ", t[:180]).strip()
+    head = re.sub(r"\s+", " ", t[:TOOL_ARCHIVE_PREVIEW_CHARS]).strip()
     detail = " | ".join(meta + ([head] if head else []))
     return ("[earlier tool output archived in WORKING MEMORY] " + detail)[:300].rstrip() + " ..."
 
