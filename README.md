@@ -34,9 +34,9 @@ python agent.py --baseurl <url> --key <token> prompt "<task>"
 - `agent.py`：薄入口（CLI → `run_agent` → `<hb_result>`）；`agent_contract.py`、`agent_memory.py`：兼容 shim。
 - `dsh/` 核心包：`dsh/config.py`、`dsh/loop.py`、`dsh/model.py`、`dsh/decision.py`、`dsh/answer.py`、`dsh/memory.py`、`dsh/fetching.py`、`dsh/workspace.py`、`dsh/sandbox.py`、`dsh/tools.py`、`dsh/providers.py`、`dsh/skills.py`、`dsh/net.py`、`dsh/textutil.py`、`dsh/trace.py`、`dsh/prompts.py`、`dsh/plan_verify.py`（Phase 1 规划/校验/采样/路由纯逻辑）、`dsh/agent_contract.py`。
 - `skills/`：playbook + 2 个 provider；示例：`skills/searxng_search/skill.json`、`skills/searxng_search/provider.py`、`skills/crypto_cipher/skill.json`、`skills/attachment_clues/ocr.py`。大资产（`skills/attachment_clues/rec.onnx` 等）通过 release 资产分发，不入 git 跟踪，见下文“大资产”。
-- `tests/`：`test_agent_core.py`、`test_invariants.py`、`test_sandbox_paths.py`、`test_structured_finalizer.py`、`test_contract_model.py`、`test_report_metrics.py`、`test_skill_lint.py`、`test_run_heldout.py`、`test_verify_live_web.py`、`test_aggregate_runs.py`、`test_contract_audit.py`、`test_phase1_plan_verify.py`、`fixtures/minimal_loop_trace.json`。
-- `evals/`：`run_eval.py` 离线回放回归套件（3 个手写 smoke case + 8 个脱敏真实 trace 冻结回放 case）、`run_heldout.py` 真实模型 held-out/OOD runner（支持 `--repeat N` 稳定性复跑）、`replay_model.py` 本地 OpenAI 兼容回放服务、`heldout/` 冻结 held-out 集、`ood/` 分布外鲁棒集、`live_web/` 真联网检索草案（draft，未冻结、不跑不计分，含人工核验清单）；详见 `evals/README.md`。
-- `scripts/`：`check.ps1` 一键检查、`skill_lint.py` playbook 五段与黑名单校验、`fetch_assets.py` 大资产校验/拉取、`report_metrics.py` 主指标/契约调用统计/失败分类与冻结 manifest 校验、`verify_live_web.py` live_web 草案结构与来源可达性核验清单生成（`detail` 记录 HTTP 状态/最终 URL/错误类型，非 2xx 标 ⚠️）、`aggregate_runs.py` 多 run 均值/标准差聚合、`contract_audit.py` fallback 契约信号只读审计。
+- `tests/`：`test_agent_core.py`、`test_invariants.py`、`test_sandbox_paths.py`、`test_structured_finalizer.py`、`test_contract_model.py`、`test_report_metrics.py`、`test_skill_lint.py`、`test_run_heldout.py`、`test_verify_live_web.py`、`test_aggregate_runs.py`、`test_contract_audit.py`、`test_phase1_plan_verify.py`、`test_label_distribution.py`、`fixtures/minimal_loop_trace.json`。
+- `evals/`：`run_eval.py` 离线回放回归套件（3 个手写 smoke case + 8 个脱敏真实 trace 冻结回放 case）、`run_heldout.py` 真实模型 held-out/OOD/hard runner（支持 `--repeat N` 稳定性复跑）、`replay_model.py` 本地 OpenAI 兼容回放服务、`heldout/` 冻结 held-out 集、`ood/` 分布外鲁棒集、`hard/` hard-v1 难度卷（42 题，6 类 × 7）、`live_web/` 真联网检索草案（draft，未冻结、不跑不计分，含人工核验清单）；详见 `evals/README.md`。
+- `scripts/`：`check.ps1` 一键检查、`skill_lint.py` playbook 五段与黑名单校验、`fetch_assets.py` 大资产校验/拉取、`report_metrics.py` 主指标/契约调用统计/失败分类/Phase 1 信号/difficulty×category 双维度与冻结 manifest 校验（支持 `--verify-manifest <dir>`）、`verify_live_web.py` live_web 草案结构与来源可达性核验清单生成（`detail` 记录 HTTP 状态/最终 URL/错误类型，非 2xx 标 ⚠️）、`aggregate_runs.py` 多 run 均值/标准差聚合（含双维度与 `--answers` 不稳定题清单）、`label_distribution.py` score_task label 分布统计、`contract_audit.py` fallback 契约信号只读审计。
 - 入口：`dsh_agent.cmd`（调用 `agent.py`）与 `dsh_agent.exe`（由 `tools/launcher.cs` 编译的启动器，release 资产）。
 - `tools/launcher.cs`、`tools/crypto_cli.cpp`、`README.md`、`CHANGELOG.md`。
 
@@ -93,7 +93,7 @@ python agent.py --baseurl <url> --key <token> prompt "<task>"
 python -m unittest discover -s tests
 ```
 
-当前测试数：以 `python -m unittest discover -s tests` 实跑输出为准，当前为 **220**（`tests/test_agent_core.py` + `tests/test_invariants.py` + `tests/test_sandbox_paths.py` + `tests/test_structured_finalizer.py` + `tests/test_contract_model.py` + `tests/test_report_metrics.py` + `tests/test_skill_lint.py` + `tests/test_run_heldout.py` + `tests/test_verify_live_web.py` + `tests/test_aggregate_runs.py` + `tests/test_contract_audit.py` + `tests/test_phase1_plan_verify.py`）。
+当前测试数：以 `python -m unittest discover -s tests` 实跑输出为准，当前为 **229**（`tests/test_agent_core.py` + `tests/test_invariants.py` + `tests/test_sandbox_paths.py` + `tests/test_structured_finalizer.py` + `tests/test_contract_model.py` + `tests/test_report_metrics.py` + `tests/test_skill_lint.py` + `tests/test_run_heldout.py` + `tests/test_verify_live_web.py` + `tests/test_aggregate_runs.py` + `tests/test_contract_audit.py` + `tests/test_phase1_plan_verify.py` + `tests/test_label_distribution.py`）。
 
 一键检查（py_compile + unittest + skill_lint + 提示词/术语门禁 + ruff）：
 
@@ -198,12 +198,25 @@ OOD 对照（同为 2026-12-26 新时间戳 run，本地快代理 `--parallel 4`
 - 通用加固：planner 曾在一次 OOD 全开 smoke 中把加权平均算错并写进 `must_check`，导致 `o_t04` 答 22（正确 23）；已在 `PLANNER_PROMPT` 中通用禁止预计算/写入最终数值与算术结果并复跑 OOD 全开 36/36。后处理数字幻觉仍需在 Phase 2 持续观测。
 
 **评测口径（w17 / w02）**：
-- `w17` 题面明确写“只输出数字”；按题面 `27.5%` 属格式不合规，但现行 `scripts/report_metrics.py` 的 numeric 比较会剥离末尾 `%`（`_as_number`），因此 #1 的 `27.5%` 被当前 grader 判为正确。本轮按任务口径**不改 grader**（也未新增 `metrics.recheck.json`，因为 grader 未变更）；严格格式约束应以题面和 health/格式指标为准。
+- `w17` 题面明确写“只输出数字”；按题面 `27.5%` 属格式不合规，但现行 `scripts/report_metrics.py` 的 numeric 比较会剥离末尾 `%`（`_as_number`），因此 #1 的 `27.5%` 被当前 grader 判为正确。numeric 口径本轮仍保持不变；T7 只对 exact/accept/set 做通用归一（NFKC 全半角、空白、CJK 空格、首尾标点）。旧 run 的原始 `metrics.json` 未覆盖，重算结果写在各 run 目录的 `metrics.recheck.json`；严格格式约束以题面和 health/格式指标为准。
 - `w02` 题面问“首席制图员的姓氏”，基线答“1911 沈岚”属于**输出粒度误差（姓氏题答全名）**，判错合理，不改答案与 `accept`。
 
 **契约信号审计**：`scripts/contract_audit.py` 对 fallback 题做只读扫描（写 `<run_dir>/contract_audit.md` 与 `.json`）。heldout：115 道 fallback 中 114 道题面含“只输出”等显式格式词（99.13%），但 115 道的 debug contract 全部解析为 `mode=concise`（114 道 `explicit_concise=true`、67 道 `numeric_only=true`）；OOD：35 道 fallback 中 31 道含 `Output only`（88.57%），35 道全部 `mode=concise`（31 道 `explicit_concise`、19 道 `numeric_only`）。结论：4.17% / 2.78% 的契约模型调用率是 **fallback 已足够承接单值/短格式输出**，未见明显漏触发；未修改 `contract_needs_model`。
 
 **live_web 状态**：20 题仍为 `status: draft`、`frozen: false`，未冻结、未跑模型、不计分；`VERIFY_CHECKLIST.md` 已重新生成，24/26 条来源 URL 为 HTTP 2xx，IMF 403 与 BLS ReadTimeout 两条已标 ⚠️“待主人人工打开确认/替换来源”，待主人逐题核验后再冻结 v1。
+
+### Phase 2：新尺子 hard-v1、grader 归一与稳定性补齐（2026-12-26）
+
+- **Planner 数字护栏**：`dsh/plan_verify.py` 在 plan 注入前识别算术等式/计算结果断言（如 `10*2+20*3+30*5=230`、`合计为 42`），从 `fields`/`risks`/`must_check` 删除命中项；若 `fields` 被删空则整份 plan 拒绝走 fallback，trace 记 `guardrail_dropped` / `numeric_guardrail`。不新增 env，始终生效。
+- **score_task label 预检**：`scripts/label_distribution.py evals/hard --min-medium-hard 0.5` 实跑：42 题全部判 `medium`（medium/hard 100%，hard 0，simple 0，avg score 0.5422），满足“medium/hard 占大半”；`evals/hard/label_distribution.json` 留档。注意：全部为 medium 意味着 hard 默认 Best-of-N=3 在 hard-v1 上不触发。
+- **hard-v1 冻结卷**：`evals/hard/` 42 题（web/table/code/reasoning/crypto/file 各 7），冻结于 2026-12-26，`--verify-manifest evals/hard` 通过；`draft_answers.md` 逐题给出推导/来源，`manifest.json` 记录 SHA-256。冻结后不得改。
+- **hard-v1 基线实跑**（默认 Phase 1 配置，`evals/hard_runs/20261226_224425`，42 题）：**38/42 = 90.5%**，平均轮次 5.929，平均 Token 29,641.3，平均耗时 19.752s，wall 247.703s，contract 调用 41/42（97.6%）；分类 code 7/7、crypto 5/7、file 7/7、reasoning 7/7、table 6/7、web 6/7；失败 4 题：`h_w05` 拒答（gate_false_reject）、`h_t05` 算错 3.58≠14.25、`h_k04` 解出反向明文、`h_k07` 少空格 `NORTHGATE`。触发：plan model 39 + fallback 3（100%）、verify 42（pass 41 / invalid 1，corrected_used 0）、samples 0、routing 0。**风险：基线 90.5% 高于 40–70% 目标区间**；遵守“冻结后不改”不原地调题，后续若需要更低难度基线应另起 hard-v2（或由 Phase 4 新 repo 题扩展版本）。
+- **T7 grader 通用归一**：`report_metrics.py` 的 exact/accept/set 比较前做 NFKC 全半角、空白折叠、CJK 两侧去空格、首尾标点去除（`8 月 18 日` == `8月18日`），保留大小写与 numeric 原口径；`evals/heldout_runs/*` 与 `evals/ood_runs/*` 历史 run 均已重算写入 `metrics.recheck.json`，不覆盖旧 `metrics.json`。8 个历史 run 分数变化（heldout：180052 117→118、211927 118→119、214000 116→118、214156 117→119、220532 3→4、220551 119→120、221427 117→118、221926 119→120；222242 仍 116/120；OOD 各历史 run 不变）。
+- **T8 指标与稳定性**：`report_metrics.py` 新增 plan/verify/samples/路由统计字段与 Markdown 表格、`by_difficulty` 与 `by_category_difficulty` 双维度（自动读取 answers 同目录 `tasks.jsonl` 的 difficulty）、`--verify-manifest <dir>`（`--verify-manifests` 纳入 hard）；`aggregate_runs.py` 新增双维度 mean±std 与 `--answers` 不稳定题清单；`run_heldout.py` 的 `score_run` 改为评分整个 run 目录以纳入 debug summary 的 Phase 1 信号与 difficulty。
+- **heldout `--repeat 2`**（`evals/heldout_runs/20261226_224503` = 120/120，`20261226_224704` = 117/120）：均值 **118.5 ± 2.12（98.75% ± 1.77%）**，avg rounds 3.567±0.035，avg tokens 9,468.1±50.4，avg elapsed 3.949±0.051s；不稳定题 3 道：`k10`（SILENT STARS vs STARTS）、`f04`（4 vs 无法确定）、`w15`（328.5 vs 341.0）。聚合见 `evals/heldout_runs/repeat2_aggregate.json`。
+- **OOD `--repeat 2`**（`evals/ood_runs/20261226_224927` = 35/36，`20261226_225010` = 36/36）：均值 **35.5 ± 0.71（98.61% ± 1.97%）**，avg rounds 3.750±0.079，avg tokens 10,282.5±462.4，avg elapsed 4.388±0.219s；不稳定题 1 道：`o_f05`（`Unable to determine.` vs `6`）。聚合见 `evals/ood_runs/repeat2_aggregate.json`。
+- **新增单测**：T7 归一 1 条、T8 Phase1/difficulty 指标 1 条、hard manifest 校验 1 条、双维度+不稳定题 1 条；全量 **229 tests OK**。
+- **风险/说明**：hard-v1 实测 90.5% 未落在 40–70% 目标；Phase 1 触发虽高但 `verify_corrected_used=0`（Verifier 仅 pass/invalid，未产生替换），Best-of-N/模型路由在 medium label 下不触发——Phase 3+ 若需检验这些能力，需新的 hard label 或路由专项实验。`evals/live_web/` 保持 `frozen: false` 未动；`evals/heldout/`、`evals/ood/` 未修改。
 
 ## Known limitations
 

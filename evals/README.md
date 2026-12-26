@@ -272,7 +272,7 @@ keeping strict three-field `<hb_result>`.  Old vs new:
 - 与基线 `20261226_211927`（118/120，失败 `w02` “1911 沈岚”、`w10`）相比，两次新跑差 1 题、与基线差 1–2 题；`w02` 在新两次均答对 `1911 沈`，`w10` 三次均因空格格式判错；`w04`/`w15`/`r08`/`f05` 为输出空格、措辞、计算或门禁采样波动，不是代码回归（本轮未改解题逻辑或 grader）。健康检查全部 OK，timeout/format_error/crash 均为 0。
 
 **评测口径（w17 / w02）**：
-- `w17` 题面明确要求“只输出数字”；按题面口径 `27.5%` 属格式不合规，但现行 numeric grader 会剥离末尾 `%`（`_as_number`），因此 heldout #1 的 `27.5%` 被当前 `report_metrics.py` 判为正确。本轮**不修改 grader**，也未生成 `metrics.recheck.json`（grader 未变更）；严格格式判定以题面约束和 health/格式口径为准。
+- `w17` 题面明确要求“只输出数字”；按题面口径 `27.5%` 属格式不合规，但现行 numeric grader 会剥离末尾 `%`（`_as_number`），因此 heldout #1 的 `27.5%` 被当前 `report_metrics.py` 判为正确。numeric 口径未改；T7 只对 exact/accept/set 做通用归一。旧 run 的原始 `metrics.json` 保留，重算写入 `metrics.recheck.json`；严格格式判定以题面约束和 health/格式口径为准。
 - `w02` 题面问“首席制图员的姓氏”，答“1911 沈岚”属**输出粒度误差（姓氏题答全名）**，判错合理，不改答案与 `accept`。
 
 **契约 fallback 审计**：`scripts/contract_audit.py` 只读扫描 `raw/*/result.json`，输出 `contract_audit.md` 与 `contract_audit.json` 到 run 目录。heldout #2：115 道 fallback 中 114 道题面含显式格式词（99.13%，均为“只输出”），debug contract 全部为 `mode=concise`（114 道 `explicit_concise=true`、67 道 `numeric_only=true`）；OOD #2：35 道 fallback 中 31 道含 `Output only`（88.57%），全部 `mode=concise`（31 道 `explicit_concise`、19 道 `numeric_only`）。结论：低契约模型调用率（4.17% / 2.78%）是 fallback 确定性 contract 已足够承接短格式/单值题，**未见明显信号漏触发**；未修改 `contract_needs_model`。
@@ -296,6 +296,51 @@ keeping strict three-field `<hb_result>`.  Old vs new:
 - 全开 heldout 失败：`w02`（“1911 沈岚”全名）、`w15`（341.0≠328.5）、`k08`（明文被去掉空格）、`r08`（带解释的“取到红球的概率是 2/5”）；全开平均 Token +9.0%、平均耗时 +64.0%（多一次 planner 调用），不设为默认。
 - 触发统计：默认 heldout plan 0 / verify 4（warnings，全部 pass）/ reflection 0 / samples 未启用，OOD plan 0 / verify 1；全开 heldout plan model 115 + fallback 5 / verify 4 / reflection 0，OOD plan model 34 + fallback 2 / verify 1。两套冻结集当前均被 `score_task` 判为 `simple`，故 verifier 与 hard Best-of-N 的真实评测触发很少，留给 Phase 2 hard-v1 验证。
 - 通用加固：planner 曾将 `10*2+20*3+30*5` 误算为 220 并注入 plan，导致 `o_t04` 答 22；`PLANNER_PROMPT` 已通用禁止预计算/写入最终数值，修复后 OOD 默认与全开均 36/36（事故 run：`ood_runs/20261226_221016`，35/36）。
+
+### Phase 2：hard-v1、grader 归一与稳定性补齐（2026-12-26）
+
+命令：
+
+```powershell
+python scripts/report_metrics.py --verify-manifest evals/hard
+python scripts/label_distribution.py evals/hard --min-medium-hard 0.5
+python evals/run_heldout.py --tasks evals/hard/tasks.jsonl --answers evals/hard/answers.jsonl --runs-root evals/hard_runs
+python scripts/aggregate_runs.py evals/heldout_runs/20261226_224503 evals/heldout_runs/20261226_224704 --answers evals/heldout/answers.jsonl --out evals/heldout_runs/repeat2_aggregate.json
+```
+
+**hard-v1 冻结卷与基线**（42 题 = 6 类 × 7，详见 `hard/README.md`、`hard/draft_answers.md`、`hard/manifest.json`）：
+
+| 指标 | hard-v1 基线 `hard_runs/20261226_224425` |
+|---|---:|
+| 任务成功率 | **90.5% (38/42)** |
+| 字段级准确率 | 90.5% |
+| 平均轮次 / Token / 耗时 | 5.929 / 29,641.3 / 19.752s |
+| wall / Contract | 247.703s / 41 次（97.6% task ratio） |
+| 分项 | web 6/7、table 6/7、code 7/7、reasoning 7/7、crypto 5/7、file 7/7 |
+| 失败题 | `h_w05` 拒答、`h_t05` 3.58≠14.25、`h_k04` 反向明文、`h_k07` 少空格 |
+| Phase 1 触发 | plan 42（model 39 / fallback 3）、verify 42（pass 41 / invalid 1）、samples 0、routing 0 |
+
+> 目标基线 40–70% **未达成**（实测 90.5%）。按“先冻结再跑、冻结后不改”，不改 `evals/hard/` 原地调题；作为风险记录，后续另起版本或增加更难任务再压低基线。`score_task` label 分布：medium 42/42（100%），hard 0，simple 0（`hard/label_distribution.json`）。
+
+**T7 通用归一与历史重算**：`report_metrics.py` exact/accept/set 比较前做 NFKC、空白折叠、CJK 空格去除、首尾标点去除（`8 月 18 日` == `8月18日`），保留大小写与 numeric 原口径。历史 run 重算写入 `metrics.recheck.json`（不覆盖 `metrics.json`），8 个 run 分数提升：heldout 180052 117→118、211927 118→119、214000 116→118、214156 117→119、220532 3→4、220551 119→120、221427 117→118、221926 119→120；222242 保持 116/120；OOD 历史 run 不变。
+
+**T8 稳定性复跑（新时间戳目录）**：
+
+| 指标 | heldout #1 `20261226_224503` | heldout #2 `20261226_224704` | heldout mean±std | OOD #1 `20261226_224927` | OOD #2 `20261226_225010` | OOD mean±std |
+|---|---:|---:|---:|---:|---:|---:|
+| 任务成功率 | 100.0% (120/120) | 97.5% (117/120) | **98.75% ± 1.77%** | 97.2% (35/36) | 100.0% (36/36) | **98.61% ± 1.97%** |
+| 平均轮次 | 3.592 | 3.542 | 3.5670 ± 0.0354 | 3.806 | 3.694 | 3.7500 ± 0.0792 |
+| 平均 Token | 9,503.7 | 9,432.5 | 9,468.10 ± 50.35 | 10,609.4 | 9,955.5 | 10,282.45 ± 462.38 |
+| 平均耗时 | 3.913s | 3.985s | 3.949s ± 0.051s | 4.543s | 4.233s | 4.388s ± 0.219s |
+| 总耗时 (wall) | 120.906s | 120.282s | 120.594s ± 0.441s | 42.781s | 40.313s | 41.547s ± 1.745s |
+| 触发（plan/verify/samples/routing） | 0 / 4 / 0 / 0 | 0 / 5 / 0 / 0 | — | 0 / 2 / 0 / 0 | 0 / 1 / 0 / 0 | — |
+
+不稳定题（两次成功判定不一致，`aggregate_runs.py --answers`）：
+- heldout（3 道）：`k10`（`SILENT STARS APPEAR ABOVE THE DESERT` vs `SILENT STARTS ...`）、`f04`（`4` vs `无法确定`）、`w15`（`328.5` vs `341.0`）。聚合：`heldout_runs/repeat2_aggregate.json`。
+- OOD（1 道）：`o_f05`（`Unable to determine.` vs `6`）。聚合：`ood_runs/repeat2_aggregate.json`。
+- 说明：新 grader 归一后 heldout 两次达到了 100% 与 97.5%，波动来自单题输出/门禁采样（尤其 `k10` 拼写与 `w15` 计算）；样本量仅 2 次，std 仅供参考。
+
+**reviewer 指标补齐**：`report_metrics.py` 输出 `phase1`（plan_sources / verify_verdicts / corrected_used / samples / routing_tiers / routed_models / model_usage_by_model）、`by_difficulty`、`by_category_difficulty`（从 answers 同目录 tasks.jsonl 读取 difficulty，可用 `--tasks` 覆盖）；`aggregate_runs.py` 支持双维度 mean±std 与 `--answers` 不稳定题清单；`run_heldout.py` 的 `score_run` 改为传整个 run 目录，后续新 run 的 `metrics.json` 自带 Phase 1 信号与 difficulty 维度。
 
 **耗时口径提醒**：以上均为本地快代理成绩，**本地快代理 4.97s/题（复跑 3.83s/题）不可外推到线上**
 （线上单轮约 17s；P0-3 已加 60s 剩余预算安全阀，纯格式题不再触发契约模型调用，
