@@ -54,7 +54,30 @@ from .model import (
     record_llm_call,
     sanitize_error,
 )
-from .prompts import CONTRACT_PROMPT, FINALIZE_PROMPT, FINALIZER_SYSTEM_PROMPT, SYSTEM_PROMPT
+from .prompts import (
+    CONTRACT_PROMPT,
+    FINALIZE_PROMPT,
+    FINALIZER_SYSTEM_PROMPT,
+    PLANNER_PROMPT,
+    SAMPLE_JUDGE_PROMPT,
+    SYSTEM_PROMPT,
+    VERIFIER_PROMPT,
+)
+from .plan_verify import (
+    aggregate_model_usage,
+    build_revision_plan,
+    format_plan_block,
+    majority_choice,
+    max_reflection_attempts,
+    model_route,
+    parse_judge_choice,
+    parse_plan_response,
+    parse_verify_response,
+    plan_enabled,
+    reflection_enabled,
+    resolve_sample_count,
+    verify_trigger_reason,
+)
 from .sandbox import run_with_hard_timeout
 from .skills import SKILL_REGISTRY, _has_visual_attachment, skills_prompt_block
 from .tools import TOOLS, ToolExecutor, ToolResult
@@ -312,6 +335,7 @@ def _new_finalization_stats() -> Dict[str, Any]:
         "compact_finalizer_calls": 0,
         "gate_retry_calls": 0,
         "gate_retry_accepted": False,
+        "reflection_calls": 0,
     }
 
 
@@ -342,8 +366,18 @@ class RunState:
     trace: TraceWriter
     executor: ToolExecutor
     model: str = ""
+    base_model: str = ""
+    model_routing: Dict[str, Any] = field(default_factory=dict)
     task_score: Dict[str, Any] = field(default_factory=dict)
     budgets: Dict[str, Any] = field(default_factory=dict)
+    plan: Optional[Dict[str, Any]] = None
+    plan_source: str = "disabled"
+    plan_block: str = ""
+    verify_report: Dict[str, Any] = field(default_factory=dict)
+    reflection_attempts: List[Dict[str, Any]] = field(default_factory=list)
+    samples_report: Dict[str, Any] = field(default_factory=dict)
+    sample_index: int = 1
+    sample_total: int = 1
     consecutive_failed_tool_batches: int = 0
     effective_max_rounds: int = settings.max_rounds
     effective_max_web_rounds: int = settings.max_web_rounds
@@ -411,17 +445,32 @@ class AgentLoop:
     # ------------------------------------------------------------------
     def prepare(self) -> None:
         st = self.state
-        st.model = discover_model(self.base_url, self.key)
-        log(f"model={st.model} cwd={st.root} prompt_len={len(st.prompt)}")
+        base_model = discover_model(self.base_url, self.key)
+        st.base_model = base_model
 
         st.task_score = DecisionRecorder(st.prompt).score_task()
-        st.budgets = st.task_score.get("budgets") or {}
+        label = str(st.task_score.get("label") or "simple")
+        st.model_routing = model_route(base_model, label)
+        st.model = str(st.model_routing.get("active_model") or base_model)
+        log(f"model={st.model} base_model={base_model} cwd={st.root} prompt_len={len(st.prompt)}")
+        st.budgets = dict(st.task_score.get("budgets") or {})
         st.effective_max_rounds = max(1, int(st.budgets.get("max_rounds") or settings.max_rounds))
         st.effective_max_web_rounds = max(1, int(st.budgets.get("max_web_rounds") or settings.max_web_rounds))
+        round_bonus = int(st.model_routing.get("round_bonus") or 0)
+        if round_bonus:
+            cap = settings.max_rounds + 12
+            st.effective_max_rounds = min(cap, st.effective_max_rounds + round_bonus)
+            st.effective_max_web_rounds = min(cap, st.effective_max_web_rounds + round_bonus)
+            st.budgets["routed_round_bonus"] = round_bonus
         st.contract = derive_output_contract(st.prompt)
         st.contract_source = "fallback"
         st.contract_resolved = False
         st.contract_skipped = ""
+        st.plan = None
+        st.plan_source = "disabled"
+        st.plan_block = ""
+        st.verify_report = {}
+        st.reflection_attempts = []
         st.memory = WorkingMemory(st.prompt, st.contract)
         # 原 crypto_cipher/skill.json 的必须工具轮标记因自动路由移除而恒 False；密码类关键词已由 task_requires_tool 覆盖
         st.needs_tool_round = bool(task_requires_tool(st.prompt) or _has_visual_attachment(st.prompt))
@@ -512,7 +561,8 @@ class AgentLoop:
             st.messages[0]["content"] = (
                 st.base_system_prompt + "\n\n" + st.memory.digest(max_tokens=1300)
             )
-            record_llm_call(st.llm_calls, "contract", request_messages, msg, elapsed_ms, max_tokens)
+            rec = record_llm_call(st.llm_calls, "contract", request_messages, msg, elapsed_ms, max_tokens)
+            rec["model"] = st.model
             log(
                 f"output_contract_source=model signals={signals} "
                 f"contract={json.dumps(contract.to_dict(), ensure_ascii=False)}"
@@ -540,29 +590,188 @@ class AgentLoop:
             st.model_failures += 1
             st.last_model_error = sanitize_error(f"{type(exc).__name__}: {exc}", self.key)
             raise
-        record_llm_call(
+        rec = record_llm_call(
             st.llm_calls, phase, request_messages, msg,
             int((time.time() - t0) * 1000),
             int(kwargs.get("max_tokens") or 0),
         )
+        rec["model"] = st.model
         return msg
+
+    def _system_with_plan(self, content: str) -> str:
+        st = self.state
+        block = st.plan_block
+        if not block:
+            return content
+        if content.rstrip().endswith(block):
+            return content
+        return content.rstrip() + "\n\n" + block
+
+    def _maybe_build_plan(self) -> None:
+        """T1: build a compact task plan before research (HB_PLAN)."""
+        st = self.state
+        label = str(st.task_score.get("label") or "simple")
+        if not plan_enabled(label):
+            st.plan = None
+            st.plan_source = "disabled"
+            st.plan_block = ""
+            st.trace.add("plan", source="disabled", tier=label)
+            return
+        now = time.time()
+        remaining = st.hard_deadline - now - 1.5
+        if remaining <= 2.0:
+            st.plan = None
+            st.plan_source = "fallback"
+            st.trace.add("plan", source="fallback", error="insufficient_budget", tier=label)
+            return
+        request_messages = [
+            {"role": "system", "content": PLANNER_PROMPT},
+            {"role": "user", "content": st.prompt[:6000]},
+        ]
+        timeout = max(1.0, min(10.0, remaining))
+        try:
+            msg = self._call_llm(
+                "plan", request_messages,
+                tools=None, tool_choice="none",
+                max_tokens=512, timeout=timeout, temperature=0.0,
+                retries=0, deadline=min(st.hard_deadline - 1.5, now + 10.0),
+            )
+        except Exception as exc:
+            st.plan = None
+            st.plan_source = "fallback"
+            st.plan_block = ""
+            log(f"planner failed; continuing without plan: {sanitize_error(str(exc), self.key)}")
+            st.trace.add("plan", source="fallback", error="model_error", tier=label)
+            return
+        parsed = parse_plan_response(str(msg.get("content") or ""))
+        if not parsed:
+            st.plan = None
+            st.plan_source = "fallback"
+            st.plan_block = ""
+            log("planner returned invalid JSON; continuing without plan")
+            st.trace.add("plan", source="fallback", error="invalid_json", tier=label)
+            return
+        st.plan = parsed
+        st.plan_source = "model"
+        st.plan_block = format_plan_block(parsed)
+        if st.messages:
+            st.messages[0]["content"] = self._system_with_plan(st.messages[0]["content"])
+        st.trace.add("plan", source="model", plan=parsed, block=st.plan_block, tier=label)
+        log(f"task_plan_source=model fields={parsed.get('fields')} block_chars={len(st.plan_block)}")
+
+    def _candidate_warnings(self, candidate: str) -> List[str]:
+        st = self.state
+        try:
+            res = validate_answer(
+                candidate,
+                st.contract,
+                evidence_count=st.memory.evidence_count(),
+                tool_round_done=st.tool_round_done,
+                needs_tool=st.needs_tool_round,
+                allow_uncertain=False,
+                prompt_for_contract=st.prompt,
+            )
+            return list(res.get("warnings") or [])
+        except Exception:
+            return []
+
+    def _verify_candidate(self, candidate: str, trigger: str, apply_to_state: bool = True) -> Dict[str, Any]:
+        """T2: tool-less verify phase; returns report and optionally replaces st.answer."""
+        st = self.state
+        report: Dict[str, Any] = {
+            "triggered": True,
+            "trigger": trigger,
+            "verdict": "error",
+            "issues": [],
+            "corrected_used": False,
+        }
+        now = time.time()
+        timeout = min(15.0, max(1.0, st.hard_deadline - now - 1.5))
+        if st.hard_deadline - now <= 2.0:
+            report["verdict"] = "skipped_budget"
+            st.verify_report = report
+            st.trace.add("verify", **report)
+            return report
+        digest = st.memory.digest(max_chars=6000, max_tokens=2200)
+        request_messages = [
+            {"role": "system", "content": VERIFIER_PROMPT},
+            {
+                "role": "user",
+                "content": (
+                    f"Task:\n{st.prompt[:6000]}\n\n"
+                    f"Evidence digest:\n{digest}\n\n"
+                    f"Candidate answer:\n{str(candidate or '')[:4000]}"
+                ),
+            },
+        ]
+        try:
+            msg = self._call_llm(
+                "verify", request_messages,
+                tools=None, tool_choice="none",
+                max_tokens=1024, timeout=timeout, temperature=0.0,
+                retries=0, deadline=min(st.hard_deadline - 1.5, now + 15.0),
+            )
+        except Exception as exc:
+            report["verdict"] = "error"
+            report["error"] = sanitize_error(str(exc), self.key)[:200]
+            st.verify_report = report
+            st.trace.add("verify", **report)
+            log(f"verify phase failed; keeping candidate: {report['error']}")
+            return report
+        parsed = parse_verify_response(str(msg.get("content") or ""))
+        if not parsed:
+            report["verdict"] = "invalid"
+            st.verify_report = report
+            st.trace.add("verify", **report)
+            log("verify phase returned invalid JSON; keeping candidate")
+            return report
+        report["verdict"] = parsed["verdict"]
+        report["issues"] = list(parsed.get("issues") or [])
+        corrected = parsed.get("corrected")
+        if parsed["verdict"] == "revise" and corrected:
+            check = validate_answer(
+                corrected,
+                st.contract,
+                evidence_count=st.memory.evidence_count(),
+                tool_round_done=st.tool_round_done,
+                needs_tool=st.needs_tool_round,
+                allow_uncertain=False,
+                prompt_for_contract=st.prompt,
+            )
+            if check.get("ok"):
+                corrected_text = corrected.strip()
+                report["corrected_used"] = True
+                report["corrected_answer"] = corrected_text
+                if apply_to_state:
+                    st.answer = corrected_text
+                    st.finalizer_payload = {}
+                log(f"verify phase applied corrected answer: {corrected_text[:160]!r}")
+            else:
+                report["corrected_rejected"] = list(check.get("reasons") or [])
+                log(f"verify corrected answer rejected: {report['corrected_rejected']}")
+        st.verify_report = report
+        st.trace.add("verify", **report)
+        return report
 
     # ------------------------------------------------------------------
     # Top-level run
     # ------------------------------------------------------------------
-    def run(self) -> Tuple[str, List[Dict[str, str]], Path, Dict[str, Any]]:
+    def run(self, write_debug: bool = True) -> Tuple[str, List[Dict[str, str]], Path, Dict[str, Any]]:
         st = self.state
-        st.soft_deadline = settings.started + settings.soft_deadline_seconds
-        st.hard_deadline = settings.started + settings.hard_deadline_seconds
+        time_bonus = float(st.model_routing.get("time_bonus_s") or 0.0)
+        st.soft_deadline = settings.started + settings.soft_deadline_seconds + time_bonus
+        st.hard_deadline = settings.started + settings.hard_deadline_seconds + time_bonus
         try:
             self._resolve_output_contract()
+            self._maybe_build_plan()
             for step in range(settings.absolute_max_rounds + 1):
                 if not self._run_step(step):
                     break
             self._finalize()
         finally:
             st.trace.close()
-        self._copy_debug_artifacts()
+        if write_debug:
+            self._copy_debug_artifacts()
         outputs = self._collect_outputs()
         return st.answer, outputs, st.trace_path, st.gate_report
 
@@ -1248,7 +1457,9 @@ class AgentLoop:
         compact_messages = [
             {
                 "role": "system",
-                "content": finalizer_base + "\n\n" + st.memory.digest(max_chars=5000, max_tokens=2200),
+                "content": self._system_with_plan(
+                    finalizer_base + "\n\n" + st.memory.digest(max_chars=5000, max_tokens=2200)
+                ),
             },
             {
                 "role": "user",
@@ -1358,7 +1569,9 @@ class AgentLoop:
         # with a compact finalizer-only system prompt (no playbook catalog).
         final_messages[0] = {
             "role": "system",
-            "content": finalizer_base + "\n\n" + st.memory.digest(max_chars=8000, max_tokens=3200),
+            "content": self._system_with_plan(
+                finalizer_base + "\n\n" + st.memory.digest(max_chars=8000, max_tokens=3200)
+            ),
         }
         final_messages.append({"role": "user", "content": final_prompt})
         st.final_messages = final_messages
@@ -1442,7 +1655,9 @@ class AgentLoop:
         st = self.state
         # Final synthesis: reuse a research-phase answer only when the contract
         # gate accepts it; otherwise ask a clean contract-driven finalizer.
-        st.messages[0]["content"] = st.base_system_prompt + "\n\n" + st.memory.digest(max_chars=7000, max_tokens=2800)
+        st.messages[0]["content"] = self._system_with_plan(
+            st.base_system_prompt + "\n\n" + st.memory.digest(max_chars=7000, max_tokens=2800)
+        )
         st.answer = ""
         st.final_messages = None
         direct_candidate = self._direct_research_candidate()
@@ -1471,7 +1686,106 @@ class AgentLoop:
         if not st.answer and final_timeout > 0.0:
             computed_candidate = self._run_finalizers(final_timeout)
         self._apply_final_answer_fallbacks(computed_candidate)
+        self._run_verify_phase()
         self._run_final_gate()
+
+    def _run_verify_phase(self) -> None:
+        st = self.state
+        label = str(st.task_score.get("label") or "simple")
+        warnings = self._candidate_warnings(st.answer)
+        had_retry = bool(st.finalization_stats.get("gate_retry_calls") or st.reflection_attempts)
+        trigger = verify_trigger_reason(label, warnings, had_retry)
+        if not trigger:
+            st.verify_report = {
+                "triggered": False,
+                "trigger": "none",
+                "verdict": "skipped",
+                "issues": [],
+                "corrected_used": False,
+                "candidate_warnings": warnings,
+            }
+            return
+        self._verify_candidate(st.answer, trigger)
+        if (
+            st.verify_report.get("verdict") == "revise"
+            and not st.verify_report.get("corrected_used")
+            and reflection_enabled()
+        ):
+            self._reflection_after_verify()
+
+    def _reflection_after_verify(self) -> None:
+        """T5: when verifier asks for revision without a safe correction, re-answer."""
+        st = self.state
+        if st.final_messages is None:
+            return
+        issues = list(st.verify_report.get("issues") or [])
+        max_total = max_reflection_attempts()
+        attempt = 0
+        while len(st.reflection_attempts) < max_total:
+            remaining = st.hard_deadline - time.time() - 2.0
+            if remaining <= 4.0:
+                break
+            attempt += 1
+            plan = build_revision_plan("verify", ["verifier_revise"], issues, attempt)
+            retry_content = (
+                "[REVISION PLAN — verifier requested changes]\n"
+                + "\n".join(f"{i}. {step}" for i, step in enumerate(plan, 1))
+                + f"\nPrevious answer:\n{str(st.answer or '').strip()[:1800]}\n"
+                + "Follow the revision plan above and return a fresh single final answer as the "
+                "required JSON object with answer/evidence_ids/unsupported_fields. Never replace "
+                "a concrete value already computed from tool outputs with 无法确定."
+            )
+            messages = list(st.final_messages or []) + [{"role": "user", "content": retry_content}]
+            timeout = _budget_timeout(st.hard_deadline, margin=2.0, min_timeout=10.0, max_timeout=45.0)
+            if timeout <= 0.0:
+                break
+            entry: Dict[str, Any] = {
+                "stage": "verify",
+                "attempt": attempt,
+                "reasons": ["verifier_revise"],
+                "plan": plan,
+                "accepted": False,
+            }
+            try:
+                st.finalization_stats["reflection_calls"] = int(
+                    st.finalization_stats.get("reflection_calls") or 0
+                ) + 1
+                msg = self._call_llm(
+                    "verify_reflection", messages,
+                    tools=None, max_tokens=settings.finalizer_max_tokens, timeout=timeout,
+                    temperature=0.0, retries=0, deadline=st.hard_deadline - 1.5,
+                )
+                raw = str(msg.get("content") or "").strip()
+                new_answer, new_payload = self._parse_finalizer_answer(raw)
+                new_answer = new_answer.strip()
+                entry["candidate_preview"] = new_answer[:160]
+                if new_answer:
+                    check = validate_answer(
+                        new_answer,
+                        st.contract,
+                        evidence_count=st.memory.evidence_count(),
+                        tool_round_done=st.tool_round_done,
+                        needs_tool=st.needs_tool_round,
+                        allow_uncertain=False,
+                        prompt_for_contract=st.prompt,
+                    )
+                    if check.get("ok"):
+                        st.answer = new_answer
+                        st.finalizer_payload = new_payload
+                        entry["accepted"] = True
+                        st.reflection_attempts.append(entry)
+                        st.trace.add(
+                            "reflection",
+                            **{k: v for k, v in entry.items() if k != "plan"},
+                        )
+                        log(f"verify reflection accepted: {new_answer[:160]!r}")
+                        break
+                    entry["rejected_reasons"] = list(check.get("reasons") or [])
+            except Exception as exc:
+                entry["error"] = sanitize_error(str(exc), self.key)[:200]
+            st.reflection_attempts.append(entry)
+            st.trace.add("reflection", **{k: v for k, v in entry.items() if k != "plan"})
+        st.trace.add("reflection_history", stage="verify", attempts=len(st.reflection_attempts))
 
     def _collect_pending_images(self, image_urls: List[str], limit: int = 2) -> int:
         """Download + OCR images that were found in pages but never processed."""
@@ -1547,7 +1861,7 @@ class AgentLoop:
         if not pending_collected:
             return
         log(f"collected {pending_collected} pending image(s) for final retry")
-        final_sys = (
+        final_sys = self._system_with_plan(
             FINALIZER_SYSTEM_PROMPT + f"\nCurrent date: {st.today} (UTC+8).\n\n"
             + st.memory.digest(max_chars=8000, max_tokens=3200)
         )
@@ -1563,8 +1877,17 @@ class AgentLoop:
 
     def _attempt_gate_retry(self, reasons: List[str], pending_collected: int,
                             retry_timeout: float, final_gate: Dict[str, Any],
-                            preserved_concrete: str) -> Tuple[Dict[str, Any], str]:
+                            preserved_concrete: str,
+                            revision_plan: Optional[List[str]] = None,
+                            attempt: int = 1) -> Tuple[Dict[str, Any], str, Dict[str, Any]]:
         st = self.state
+        info: Dict[str, Any] = {
+            "stage": "gate",
+            "attempt": attempt,
+            "reasons": list(reasons),
+            "plan": list(revision_plan or []),
+            "accepted": False,
+        }
         if pending_collected:
             retry_content = (
                 "[New evidence collected: the previously unprocessed image was downloaded and "
@@ -1586,8 +1909,16 @@ class AgentLoop:
                     "output/workspace file. Print/read the full value (verify print(len(s)) or "
                     "read the whole file) and output the complete content instead of a sliced prefix."
                 )
+            plan_prefix = ""
+            if revision_plan:
+                plan_prefix = (
+                    "[REVISION PLAN — gate rejection, attempt " + str(attempt) + "]\n"
+                    + "\n".join(f"{i}. {step}" for i, step in enumerate(revision_plan, 1))
+                    + "\n"
+                )
             retry_content = (
-                "[Answer rejected by final gate: " + ", ".join(reasons) + "]\n"
+                plan_prefix
+                + "[Answer rejected by final gate: " + ", ".join(reasons) + "]\n"
                 + (f"Previous answer:\n{previous_answer}\n" if previous_answer else "")
                 + "Fix ONLY the specific rejection reason above while preserving the original "
                 "answer's concrete content, qualifiers and wording; never replace it with a vaguer "
@@ -1609,6 +1940,10 @@ class AgentLoop:
         }]
         try:
             st.finalization_stats["gate_retry_calls"] += 1
+            if revision_plan:
+                st.finalization_stats["reflection_calls"] = int(
+                    st.finalization_stats.get("reflection_calls") or 0
+                ) + 1
             rm = self._call_llm(
                 "gate_retry", retry_msgs,
                 tools=None, max_tokens=settings.finalizer_max_tokens, timeout=retry_timeout,
@@ -1617,7 +1952,17 @@ class AgentLoop:
             retry_raw = str(rm.get("content") or "").strip()
             retry_answer, retry_payload = self._parse_finalizer_answer(retry_raw)
             retry_answer = retry_answer.strip()
+            info["candidate_preview"] = retry_answer[:160]
             if retry_answer:
+                label = str(st.task_score.get("label") or "simple")
+                warnings = self._candidate_warnings(retry_answer)
+                trigger = verify_trigger_reason(label, warnings, True)
+                if trigger:
+                    vrep = self._verify_candidate(retry_answer, trigger, apply_to_state=False)
+                    if vrep.get("corrected_used") and vrep.get("corrected_answer"):
+                        retry_answer = str(vrep["corrected_answer"])
+                        retry_payload = {}
+                        info["verify_corrected"] = True
                 retry_gate = self._submit_gate(retry_answer, payload=retry_payload)
                 previous_concrete = bool(st.answer and not is_abstain_answer(st.answer))
                 if retry_gate.get("ok") and is_abstain_answer(retry_answer) and previous_concrete:
@@ -1627,27 +1972,32 @@ class AgentLoop:
                     self._record_rejected_candidate(
                         retry_answer, ["abstention_would_replace_concrete"], "gate_retry",
                     )
+                    info["rejected_reasons"] = ["abstention_would_replace_concrete"]
                     log("final gate retry rejected: would replace concrete answer with abstention")
                 elif is_abstain_answer(retry_answer) and previous_concrete:
                     preserved_concrete = st.answer
                     self._record_rejected_candidate(
                         retry_answer, ["abstention_would_replace_concrete"], "gate_retry",
                     )
+                    info["rejected_reasons"] = ["abstention_would_replace_concrete"]
                     log("final gate retry rejected: would replace concrete answer with abstention")
                 elif retry_gate.get("ok"):
                     st.answer = retry_answer
                     st.finalizer_payload = retry_payload
                     final_gate = retry_gate
                     st.finalization_stats["gate_retry_accepted"] = True
+                    info["accepted"] = True
                     log("final gate retry accepted")
                 else:
+                    info["rejected_reasons"] = list(retry_gate.get("reasons") or [])
                     self._record_rejected_candidate(
                         retry_answer, retry_gate.get("reasons") or [], "gate_retry",
                     )
                     log(f"final gate retry rejected reasons={retry_gate.get('reasons')}")
         except Exception as exc:
+            info["error"] = sanitize_error(str(exc), self.key)[:200]
             log(f"final gate retry failed: {sanitize_error(str(exc), self.key)}")
-        return final_gate, preserved_concrete
+        return final_gate, preserved_concrete, info
 
     def _apply_unresolved_fallbacks(self, final_gate: Dict[str, Any], reasons: List[str],
                                     preserved_concrete: str) -> Dict[str, Any]:
@@ -1759,6 +2109,8 @@ class AgentLoop:
             "unsupported_fields": list(final_gate.get("unsupported_fields") or []),
             "candidate_conflicts": list(st.gate_report.get("candidate_conflicts") or []),
             "rejected_candidates": list(st.gate_report.get("rejected_candidates") or []),
+            "verify": dict(st.verify_report or {}),
+            "reflection_attempts": list(st.reflection_attempts or []),
         }
         st.gate_report = gate_report
         st.memory.add_candidate(
@@ -1824,9 +2176,37 @@ class AgentLoop:
                 and st.final_messages is not None
                 and retry_timeout > 0.0
             ):
-                final_gate, preserved_concrete = self._attempt_gate_retry(
-                    reasons, pending_collected, retry_timeout, final_gate, preserved_concrete,
-                )
+                use_reflection = reflection_enabled()
+                max_attempts = max_reflection_attempts() if use_reflection else 1
+                for attempt in range(1, max_attempts + 1):
+                    if use_reflection and len(st.reflection_attempts) >= max_reflection_attempts():
+                        break
+                    cur_timeout = _budget_timeout(
+                        st.hard_deadline, margin=2.0, min_timeout=15.0, max_timeout=60.0,
+                    )
+                    if cur_timeout <= 0.0:
+                        log("final gate retry skipped: insufficient remaining budget")
+                        break
+                    cur_reasons = list(final_gate.get("reasons") or reasons)
+                    plan = (
+                        build_revision_plan("gate", cur_reasons, attempt=attempt)
+                        if use_reflection else None
+                    )
+                    final_gate, preserved_concrete, info = self._attempt_gate_retry(
+                        cur_reasons, pending_collected, cur_timeout, final_gate,
+                        preserved_concrete, revision_plan=plan, attempt=attempt,
+                    )
+                    if use_reflection:
+                        st.reflection_attempts.append(info)
+                        st.trace.add(
+                            "reflection",
+                            stage="gate",
+                            attempt=attempt,
+                            reasons=cur_reasons,
+                            accepted=bool(info.get("accepted")),
+                        )
+                    if info.get("accepted") or final_gate.get("ok"):
+                        break
             final_gate = self._apply_unresolved_fallbacks(final_gate, reasons, preserved_concrete)
         self._finish_gate(final_gate)
 
@@ -1848,6 +2228,12 @@ class AgentLoop:
                 "contract_source": st.contract_source,
                 "contract_skipped": st.contract_skipped,
                 "task_score": st.task_score, "evidence_count": st.memory.evidence_count(),
+                "plan": st.plan, "plan_source": st.plan_source,
+                "model_routing": st.model_routing,
+                "model_usage": aggregate_model_usage(st.llm_calls),
+                "verify": st.verify_report,
+                "reflection_attempts": st.reflection_attempts,
+                "samples": st.samples_report,
                 "relevant_evidence_count": st.gate_report.get("relevant_evidence_count"),
                 "evidence_report": st.memory.evidence_report(),
                 "field_coverage": st.memory.field_evidence_coverage(),
@@ -1890,7 +2276,136 @@ class AgentLoop:
         return outputs
 
 
+def _sample_summary(index: int, loop: AgentLoop, elapsed_s: float) -> Dict[str, Any]:
+    st = loop.state
+    return {
+        "index": index,
+        "answer": st.answer,
+        "gate_ok": bool(st.gate_report.get("ok")),
+        "reasons": list(st.gate_report.get("reasons") or []),
+        "elapsed_s": round(float(elapsed_s), 3),
+        "calls": len(st.llm_calls),
+        "tokens_est": sum(int(c.get("prompt_tokens_est") or 0) for c in st.llm_calls),
+        "model": st.model,
+        "plan_source": st.plan_source,
+        "verify_verdict": str((st.verify_report or {}).get("verdict") or ""),
+        "corrected_used": bool((st.verify_report or {}).get("corrected_used")),
+    }
+
+
+def _judge_sample_index(
+    prompt: str,
+    samples: List[Dict[str, Any]],
+    loops: List[AgentLoop],
+) -> Tuple[Optional[int], Optional[Dict[str, Any]]]:
+    """Use a tool-less verifier/judge call to break a no-majority tie."""
+    judge_loop = loops[-1]
+    st = judge_loop.state
+    candidates = []
+    for i, sample in enumerate(samples, 1):
+        candidates.append(f"{i}. {str(sample.get('answer') or '')[:1200]}")
+    digest = st.memory.digest(max_chars=3000, max_tokens=1000) if st.memory else ""
+    messages = [
+        {"role": "system", "content": SAMPLE_JUDGE_PROMPT},
+        {
+            "role": "user",
+            "content": (
+                f"Task:\n{prompt[:4000]}\n\n"
+                f"Evidence excerpt:\n{digest}\n\n"
+                "Candidates:\n" + "\n".join(candidates)
+            ),
+        },
+    ]
+    t0 = time.time()
+    try:
+        msg = call_model(
+            judge_loop.base_url, judge_loop.key, st.model, messages,
+            tools=None, tool_choice="none", max_tokens=256, timeout=8.0,
+            temperature=0.0, retries=0, deadline=time.time() + 8.0,
+        )
+    except Exception as exc:
+        log(f"sample judge failed: {sanitize_error(str(exc), judge_loop.key)}")
+        return None, None
+    elapsed_ms = int((time.time() - t0) * 1000)
+    rec = record_llm_call(st.llm_calls, "sample_judge", messages, msg, elapsed_ms, 256)
+    rec["model"] = st.model
+    rec_copy = dict(rec)
+    # Keep the judge call out of the temporary list; coordinator attaches it
+    # to the selected run's telemetry exactly once.
+    st.llm_calls.pop()
+    idx = parse_judge_choice(str(msg.get("content") or ""), len(samples))
+    return idx, rec_copy
+
+
 def run_agent(base_url: str, key: str, prompt: str) -> Tuple[str, List[Dict[str, str]], Path, Dict[str, Any]]:
-    loop = AgentLoop(base_url, key, prompt)
-    loop.prepare()
-    return loop.run()
+    probe = DecisionRecorder(prompt).score_task()
+    sample_count = resolve_sample_count(str(probe.get("label") or "simple"))
+    if sample_count <= 1:
+        loop = AgentLoop(base_url, key, prompt)
+        loop.prepare()
+        return loop.run()
+    original_started = settings.started
+    loops: List[AgentLoop] = []
+    samples: List[Dict[str, Any]] = []
+    results: List[Tuple[str, List[Dict[str, str]], Path, Dict[str, Any]]] = []
+    traces: List[str] = []
+    total_t0 = time.time()
+    try:
+        for idx in range(1, sample_count + 1):
+            settings.started = time.time()
+            loop = AgentLoop(base_url, key, prompt)
+            loop.state.sample_index = idx
+            loop.state.sample_total = sample_count
+            loop.prepare()
+            t0 = time.time()
+            result = loop.run(write_debug=False)
+            elapsed = time.time() - t0
+            loops.append(loop)
+            results.append(result)
+            samples.append(_sample_summary(idx, loop, elapsed))
+            try:
+                traces.append(loop.state.trace_path.read_text(encoding="utf-8", errors="replace"))
+            except Exception:
+                traces.append("")
+    finally:
+        settings.started = original_started
+    selected = 0
+    method = "gate_ok_fallback"
+    majority = majority_choice(samples)
+    judge_rec: Optional[Dict[str, Any]] = None
+    if majority is not None:
+        selected, method = majority[0], "majority"
+    else:
+        judged, judge_rec = _judge_sample_index(prompt, samples, loops)
+        if judged is not None:
+            selected, method = judged, "verifier_judge"
+        else:
+            ok_indices = [i for i, s in enumerate(samples) if s.get("gate_ok")]
+            selected = ok_indices[0] if ok_indices else 0
+    selected_loop = loops[selected]
+    st = selected_loop.state
+    if judge_rec is not None:
+        st.llm_calls.append(judge_rec)
+    if selected < len(traces) and traces[selected]:
+        try:
+            st.trace_path.write_text(traces[selected], encoding="utf-8")
+        except Exception:
+            pass
+    samples_report: Dict[str, Any] = {
+        "enabled": True,
+        "requested": sample_count,
+        "count": len(samples),
+        "method": method,
+        "selected_index": selected + 1,
+        "total_elapsed_s": round(time.time() - total_t0, 3),
+        "samples": samples,
+    }
+    for i, sample in enumerate(samples):
+        sample["selected"] = i == selected
+    st.samples_report = samples_report
+    gate = dict(st.gate_report)
+    gate["samples"] = samples_report
+    st.gate_report = gate
+    selected_loop._copy_debug_artifacts()
+    answer, outputs, trace_path, _ = results[selected]
+    return answer, outputs, trace_path, gate

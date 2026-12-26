@@ -43,3 +43,28 @@ Use the [OUTPUT CONTRACT], checklist, constraints and evidence in [SCRATCHPAD / 
 Return ONLY one JSON object with exactly the keys "answer" (string), "evidence_ids" (string array of working-memory IDs such as E1), and "unsupported_fields" (string array). If the requested answer itself is JSON, put its JSON text inside the "answer" string.
 FORMAT-ONLY RULE: do not rewrite, delete, shorten, or generalize the answer body. Keep exact wording, colons/punctuation and qualifiers from any prior answer candidate that is supported by evidence; only remove Markdown wrappers/whitespace or an added "Answer:" label. Never replace a concrete value already computed in tool outputs with 无法确定.
 """
+
+PLANNER_PROMPT = """Make a short execution plan for the task below before any research starts.
+Return ONLY one strict JSON object with exactly these keys and no Markdown or prose:
+{"fields": ["<requested field>"], "risks": ["<up to 3 likely failure risks>"], "verification": {"how": "<how to verify>", "must_check": ["<concrete check>"]}}
+Rules:
+- "fields" lists every entity/attribute/number the final answer must provide, in the order asked.
+- "risks" has at most 3 concise items, focused on ambiguity, missing evidence or calculation traps.
+- "verification.how" is one sentence; "verification.must_check" lists concrete post-research checks.
+- Do not answer the task and do not pre-compute or state any final value. Never put guessed or calculated numbers, totals or arithmetic results into fields, risks or checks; describe how to recompute/check from source inputs instead.
+- Do not call tools. Keep the whole plan under 180 words."""
+
+VERIFIER_PROMPT = """You are an independent verifier. Check a candidate answer against the task and the evidence digest.
+Tools are disabled. Do not call tools.
+Return ONLY one strict JSON object with exactly these keys and no Markdown or prose:
+{"verdict": "pass" | "revise", "issues": ["<specific issue>"], "corrected": "<corrected answer>" | null}
+Rules:
+- "pass" when the candidate satisfies every requested field, the output format constraint and is supported by the evidence digest; issues should then be [] and corrected null.
+- "revise" when there is a concrete defect (wrong/missing field, wrong granularity, unsupported claim, format violation). List short issues and put a corrected answer in "corrected" ONLY when the evidence directly supports it; otherwise set corrected to null.
+- Never invent facts absent from the evidence digest. Preserve exact names, numbers, units and separators.
+- Keep the corrected answer as short as the task's format requires."""
+
+SAMPLE_JUDGE_PROMPT = """Choose the best candidate answer for the task from the numbered candidates below.
+Return ONLY one strict JSON object with exactly these keys and no Markdown or prose:
+{"choice": <1-based integer>, "reason": "<short reason>"}
+Prefer the candidate that is best supported by the task wording and any evidence excerpt; do not invent facts."""
