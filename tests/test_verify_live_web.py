@@ -93,6 +93,35 @@ class VerifyLiveWebTests(unittest.TestCase):
             for p in (tasks_path, draft_path, manifest_path):
                 self.assertEqual(p.read_bytes(), before[p.name])
 
+    def test_non_2xx_url_marked_warning_with_detail(self):
+        task = {"id": "lw01", "category": "web", "prompt": "Sample prompt?"}
+        section = {
+            "id": "lw01",
+            "title": "sample one",
+            "answer": "ALPHA BRAVO",
+            "source_urls": ["https://example.com/denied"],
+            "evidence": "quoted evidence from official page",
+            "steps": "open the URL and compare",
+        }
+        results = {
+            "https://example.com/denied": verify_live_web._url_result(
+                ok=False,
+                status=403,
+                final_url="https://example.com/denied-final",
+                error="HTTP 403",
+                error_type="HTTPStatus",
+                skipped=False,
+            )
+        }
+        checklist = verify_live_web.render_checklist(
+            [task], {"lw01": section}, results, offline=False
+        )
+        self.assertIn("⚠️ 待主人人工打开确认/替换来源", checklist)
+        self.assertIn("HTTP 403", checklist)
+        self.assertIn("final_url=https://example.com/denied-final", checklist)
+        self.assertIn("error_type=HTTPStatus", checklist)
+        self.assertNotIn("- ❌ HTTP 403", checklist)
+
     def test_missing_required_fields_marked_failed_and_nonzero_exit(self):
         with tempfile.TemporaryDirectory() as td:
             live_dir = Path(td)

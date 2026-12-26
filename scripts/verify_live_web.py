@@ -124,17 +124,43 @@ def _prefer_ipv4() -> None:
     _IPV4_PATCHED = True
 
 
+def _url_result(
+    *,
+    ok: Optional[bool],
+    status: Optional[int],
+    final_url: str,
+    error: str,
+    error_type: str,
+    skipped: bool,
+) -> Dict[str, Any]:
+    return {
+        "ok": ok,
+        "status": status,
+        "final_url": final_url,
+        "error": error,
+        "error_type": error_type,
+        "skipped": skipped,
+        "detail": {
+            "http_status": status,
+            "final_url": final_url,
+            "error_type": error_type,
+            "error": error,
+        },
+    }
+
+
 def check_single_url(url: str, timeout: float) -> Dict[str, Any]:
     try:
         import requests
     except Exception as exc:  # pragma: no cover - requests is a project dependency
-        return {
-            "ok": False,
-            "status": None,
-            "final_url": url,
-            "error": f"requests unavailable: {exc}",
-            "skipped": False,
-        }
+        return _url_result(
+            ok=False,
+            status=None,
+            final_url=url,
+            error=f"requests unavailable: {exc}",
+            error_type="ImportError",
+            skipped=False,
+        )
     try:
         response = requests.get(
             url,
@@ -146,21 +172,24 @@ def check_single_url(url: str, timeout: float) -> Dict[str, Any]:
         status = int(response.status_code)
         final_url = str(response.url)
         response.close()
-        return {
-            "ok": 200 <= status < 400,
-            "status": status,
-            "final_url": final_url,
-            "error": "" if 200 <= status < 400 else f"HTTP {status}",
-            "skipped": False,
-        }
+        is_2xx = 200 <= status < 300
+        return _url_result(
+            ok=is_2xx,
+            status=status,
+            final_url=final_url,
+            error="" if is_2xx else f"HTTP {status}",
+            error_type="" if is_2xx else "HTTPStatus",
+            skipped=False,
+        )
     except Exception as exc:
-        return {
-            "ok": False,
-            "status": None,
-            "final_url": url,
-            "error": f"{type(exc).__name__}: {exc}",
-            "skipped": False,
-        }
+        return _url_result(
+            ok=False,
+            status=None,
+            final_url=url,
+            error=f"{type(exc).__name__}: {exc}",
+            error_type=type(exc).__name__,
+            skipped=False,
+        )
 
 
 def check_urls(urls: Iterable[str], timeout: float = 10.0, workers: int = 6) -> Dict[str, Dict[str, Any]]:
@@ -176,13 +205,14 @@ def check_urls(urls: Iterable[str], timeout: float = 10.0, workers: int = 6) -> 
             try:
                 results[url] = future.result()
             except Exception as exc:  # pragma: no cover - defensive
-                results[url] = {
-                    "ok": False,
-                    "status": None,
-                    "final_url": url,
-                    "error": f"{type(exc).__name__}: {exc}",
-                    "skipped": False,
-                }
+                results[url] = _url_result(
+                    ok=False,
+                    status=None,
+                    final_url=url,
+                    error=f"{type(exc).__name__}: {exc}",
+                    error_type=type(exc).__name__,
+                    skipped=False,
+                )
     return results
 
 
@@ -209,6 +239,7 @@ def render_checklist(
 
     structural_pass = 0
     reachable = 0
+    non_2xx = 0
     checked = 0
     for url in all_urls:
         result = url_results.get(url, {})
@@ -217,6 +248,8 @@ def render_checklist(
         checked += 1
         if result.get("ok"):
             reachable += 1
+        else:
+            non_2xx += 1
 
     lines: List[str] = [
         "# live_web 人工核验清单（draft，未冻结）",
@@ -234,7 +267,7 @@ def render_checklist(
         lines.append("- URL 可达性：已跳过（`--offline`）")
         lines.append("- 主人人工确认：待逐题勾选（0/" + str(len(tasks)) + "）")
     else:
-        lines.append(f"- URL 可达性：{reachable}/{checked} 返回 HTTP 2xx/3xx")
+        lines.append(f"- URL 可达性：{reachable}/{checked} 返回 HTTP 2xx；{non_2xx} 条非 2xx / 异常已标 ⚠️ 待主人人工打开确认/替换来源")
         lines.append("- 主人人工确认：待逐题勾选（0/" + str(len(tasks)) + "）")
 
     extra = sorted(set(sections) - task_ids)
@@ -266,21 +299,41 @@ def render_checklist(
         else:
             lines.append("  - 来源 URL 可达性：")
             for url in urls:
-                result = url_results.get(url, {"skipped": offline, "ok": None, "status": None, "final_url": url, "error": ""})
+                default_result = {
+                    "skipped": offline,
+                    "ok": None,
+                    "status": None,
+                    "final_url": url,
+                    "error": "",
+                    "error_type": "",
+                    "detail": {
+                        "http_status": None,
+                        "final_url": url,
+                        "error_type": "",
+                        "error": "",
+                    },
+                }
+                result = url_results.get(url, default_result)
+                detail = result.get("detail") if isinstance(result.get("detail"), dict) else {}
+                status = detail.get("http_status", result.get("status"))
+                final_url = str(detail.get("final_url") or result.get("final_url") or url)
+                error_type = str(detail.get("error_type") or result.get("error_type") or "")
                 if offline or result.get("skipped"):
                     lines.append(f"    - ⏭️ 未检查（`--offline`）：{url}")
                     continue
                 if result.get("ok"):
-                    status = result.get("status")
-                    final_url = str(result.get("final_url") or url)
                     suffix = f"（重定向 → {final_url}）" if final_url != url else ""
-                    lines.append(f"    - ✅ HTTP {status}：{url}{suffix}")
+                    lines.append(
+                        f"    - ✅ HTTP {status}：{url}{suffix}"
+                        f"（detail: HTTP {status} / final_url={final_url} / error_type={error_type or '-'}）"
+                    )
                 else:
-                    status = result.get("status")
-                    error = result.get("error") or (f"HTTP {status}" if status else "unreachable")
-                    final_url = str(result.get("final_url") or url)
-                    suffix = f"（最终 URL：{final_url}）" if final_url != url else ""
-                    lines.append(f"    - ❌ {error}：{url}{suffix}")
+                    error = str(result.get("error") or (f"HTTP {status}" if status else "unreachable"))
+                    lines.append(
+                        f"    - ⚠️ 待主人人工打开确认/替换来源：{error}：{url}"
+                        f"（detail: HTTP {status if status is not None else 'n/a'} / final_url={final_url}"
+                        f" / error_type={error_type or '-'}）"
+                    )
         if section and section.get("evidence") and section.get("steps"):
             lines.append("  - 人工确认：⬜ 待主人核对证据摘录、人工核验步骤与草案答案后勾选本项")
         else:
@@ -335,7 +388,14 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.offline:
         url_results = {
-            url: {"ok": None, "status": None, "final_url": url, "error": "", "skipped": True}
+            url: _url_result(
+                ok=None,
+                status=None,
+                final_url=url,
+                error="",
+                error_type="",
+                skipped=True,
+            )
             for url in all_urls
         }
     else:
