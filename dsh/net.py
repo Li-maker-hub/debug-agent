@@ -50,7 +50,7 @@ def _install_ipv4_preference() -> None:
     try:
         _prefer_ipv4_getaddrinfo._hb_ipv4_first = True  # type: ignore[attr-defined]
     except Exception:
-        pass
+        pass  # ignore: DNS 回退失败保持静默
     socket.getaddrinfo = _prefer_ipv4_getaddrinfo  # type: ignore[assignment]
 
 

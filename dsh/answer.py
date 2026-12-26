@@ -367,8 +367,8 @@ def clean_final_answer(text: str, question: str = "", contract: Optional[OutputC
                         f"strict_output_only_extracted raw_chars={len(before_strict)} "
                         f"extracted={t[:120]!r}"
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log(f"clean_final_answer: 忽略 {type(exc).__name__}: {exc}")
         else:
             fence_only = re.fullmatch(r"```[A-Za-z0-9_+-]*\s*\n?(.*?)\n?```", t, flags=re.S)
             if fence_only:
@@ -594,8 +594,8 @@ def extract_parsed_counts(tool_outputs: Sequence[Dict[str, Any]]) -> List[int]:
             for m in re.finditer(pat, text, re.I):
                 try:
                     counts.append(int(m.group(1)))
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log(f"extract_parsed_counts: 忽略 {type(exc).__name__}: {exc}")
     return counts
 
 
@@ -874,8 +874,8 @@ def detect_truncated_long_answer(
                 issue = candidate_issue(text, f"workspace file {pth.name}", allow_nonprefix=False)
                 if issue:
                     return issue
-        except Exception:
-            pass
+        except Exception as exc:
+            log(f"detect_truncated_long_answer: 忽略 {type(exc).__name__}: {exc}")
     return ""
 
 def submission_fallback_answer(prompt: str, contract: OutputContract, reasons: Sequence[str]) -> str:

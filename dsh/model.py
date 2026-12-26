@@ -281,8 +281,8 @@ def estimate_messages_tokens(messages: Sequence[Dict[str, Any]]) -> int:
         if tcalls:
             try:
                 total += estimate_tokens(json.dumps(tcalls, ensure_ascii=False))
-            except Exception:
-                pass
+            except Exception as exc:
+                log(f"estimate_messages_tokens: 忽略 {type(exc).__name__}: {exc}")
     return int(round(total))
 
 

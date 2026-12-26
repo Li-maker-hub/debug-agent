@@ -141,4 +141,4 @@ def log(msg: str) -> None:
             with open(log_path, "a", encoding="utf-8") as fh:
                 fh.write(f"{time.time():.3f} [{time.time() - STARTED:6.1f}s] {text}\n")
     except Exception:
-        pass
+        pass  # ignore: log 自身兜底，避免记录日志时递归报错

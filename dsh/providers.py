@@ -136,8 +136,8 @@ def decode_toutiao_url(href: str) -> str:
             for cand in q.get(key, []):
                 if cand.startswith(("http://", "https://")):
                     return cand
-    except Exception:
-        pass
+    except Exception as exc:
+        log(f"decode_toutiao_url: 忽略 {type(exc).__name__}: {exc}")
     m = re.search(r"https?://[^\s&\"']+", value)
     return m.group(0) if m else ""
 

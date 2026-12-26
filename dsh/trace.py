@@ -6,6 +6,7 @@ import json
 import time
 from pathlib import Path
 from typing import Any, Dict
+from .config import log
 
 class TraceWriter:
     def __init__(self, path: Path) -> None:
@@ -43,5 +44,5 @@ class TraceWriter:
     def close(self) -> None:
         try:
             self._fh.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            log(f"close: 忽略 {type(exc).__name__}: {exc}")

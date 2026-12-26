@@ -207,8 +207,8 @@ class _AgentFacadeModule(types.ModuleType):
             if mod_dict is not None and name in mod_dict:
                 try:
                     mod_dict[name] = value
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log(f"_AgentFacadeModule.__setattr__: 忽略 {type(exc).__name__}: {exc}")
 
 
 sys.modules[__name__].__class__ = _AgentFacadeModule
@@ -218,8 +218,8 @@ def main() -> int:
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8", errors="replace")
-        except Exception:
-            pass
+        except Exception as exc:
+            log(f"main: 忽略 {type(exc).__name__}: {exc}")
     try:
         base_url, key, prompt = parse_args(sys.argv[1:])
     except SystemExit as exc:
@@ -253,8 +253,8 @@ def main() -> int:
                 trace.add("user", content=prompt[:8000])
                 trace.add("assistant", content=answer)
                 trace.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            log(f"main: 忽略 {type(exc).__name__}: {exc}")
 
     result = {
         "answer": str(answer or "Unable to determine.").strip() or "Unable to determine.",

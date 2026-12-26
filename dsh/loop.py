@@ -216,8 +216,8 @@ def execute_tool_calls(
         try:
             # Only observe the portion actually shown to the model.
             executor.observe_tool_result(res_obj.content[:MAX_TOOL_RESULT_CHARS * 2])
-        except Exception:
-            pass
+        except Exception as exc:
+            log(f"execute_tool_calls: 忽略 {type(exc).__name__}: {exc}")
     return out
 
 

@@ -67,14 +67,14 @@ def _terminate_process_tree(proc: subprocess.Popen) -> None:
             )
         else:
             os.killpg(os.getpgid(proc.pid), 9)
-    except Exception:
-        pass
+    except Exception as exc:
+        log(f"_terminate_process_tree: 忽略 {type(exc).__name__}: {exc}")
     try:
         if proc.poll() is None:
             proc.kill()
         proc.wait(timeout=2.0)
-    except Exception:
-        pass
+    except Exception as exc:
+        log(f"_terminate_process_tree: 忽略 {type(exc).__name__}: {exc}")
 
 
 def run_subprocess_bounded(
@@ -105,8 +105,8 @@ def run_subprocess_bounded(
         _terminate_process_tree(proc)
         try:
             proc.communicate(timeout=2.0)
-        except Exception:
-            pass
+        except Exception as exc:
+            log(f"run_subprocess_bounded: 忽略 {type(exc).__name__}: {exc}")
         raise
     return int(proc.returncode if proc.returncode is not None else -1), out or b"", err or b""
 

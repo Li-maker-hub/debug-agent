@@ -205,8 +205,8 @@ class FetchService:
                 for fname, res2 in run_jobs_bounded(fb_jobs, timeout=SEARCH_FALLBACK_TIMEOUT_S).items():
                     self._note_provider_result(fname, bool(res2))
                     add_results(res2 or [])
-            except Exception:
-                pass
+            except Exception as exc:
+                log(f"_run_search_query: 忽略 {type(exc).__name__}: {exc}")
         if cjk and q_units:
             # Keep the best lexical matches near the top while preserving
             # provider order among ties.
@@ -524,8 +524,8 @@ class FetchService:
                 elif not target.startswith("xl/"):
                     target = "xl/" + target
                 rels[rid] = target
-        except Exception:
-            pass
+        except Exception as exc:
+            log(f"_xlsx_preview: 忽略 {type(exc).__name__}: {exc}")
         sheets: List[Tuple[str, str]] = []
         try:
             wb = ET.fromstring(zf.read("xl/workbook.xml"))
@@ -536,8 +536,8 @@ class FetchService:
                     target = rels.get(rid, "")
                     if target and target in zf.namelist():
                         sheets.append((name, target))
-        except Exception:
-            pass
+        except Exception as exc:
+            log(f"_xlsx_preview: 忽略 {type(exc).__name__}: {exc}")
         if not sheets:
             for name in sorted(n for n in zf.namelist() if re.match(r"xl/worksheets/sheet\d+\.xml$", n)):
                 sheets.append((name.split("/")[-1], name))
@@ -643,8 +643,8 @@ class FetchService:
                         out = txt[:max_chars]
                         self.owner.fetch_cache[cache_key] = out
                         return None, out
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log(f"_fetch_with_retries: 忽略 {type(exc).__name__}: {exc}")
             return None, f"FETCH FAILED for {url}: {type(exc).__name__}: {str(exc)[:200]}"
 
     def _follow_client_redirects(
@@ -739,8 +739,8 @@ class FetchService:
                     import io as _io
                     with Image.open(_io.BytesIO(raw)) as im:
                         dims = f"{im.width}x{im.height}"
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log(f"_render_fetch_content: 忽略 {type(exc).__name__}: {exc}")
                 header += f"Content-Type: {ctype or 'image'}\n"
                 if saved:
                     header += f"Saved: {saved}\n"
@@ -1208,8 +1208,8 @@ class FetchService:
         if url_pattern is not None and not url_pattern.search(start):
             try:
                 (crawl_dir / "index.json").write_text("[]", encoding="utf-8")
-            except Exception:
-                pass
+            except Exception as exc:
+                log(f"crawl: 忽略 {type(exc).__name__}: {exc}")
             empty_next = json.dumps([], ensure_ascii=False)
             try:
                 rel_early = str(crawl_dir.relative_to(self.owner.root)).replace("\\", "/")

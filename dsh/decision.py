@@ -100,8 +100,8 @@ class DecisionRecorder:
         self.loaded_skills: List[str] = []
         try:
             log_path.write_text("", encoding="utf-8")
-        except Exception:
-            pass
+        except Exception as exc:
+            log(f"DecisionRecorder.__init__: 忽略 {type(exc).__name__}: {exc}")
 
     def _record(self, kind: str, **payload: Any) -> None:
         rec = {
@@ -113,8 +113,8 @@ class DecisionRecorder:
         try:
             with self.log_path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        except Exception:
-            pass
+        except Exception as exc:
+            log(f"DecisionRecorder._record: 忽略 {type(exc).__name__}: {exc}")
         brief = {k: rec[k] for k in ("choice", "routing_score", "confidence", "score", "probability", "action", "selected") if k in rec}
         log(f"jev.{kind} {json.dumps(brief, ensure_ascii=False)[:260]}")
 
