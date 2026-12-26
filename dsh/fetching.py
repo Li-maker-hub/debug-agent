@@ -15,6 +15,7 @@ import time
 import xml.etree.ElementTree as ET
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urljoin, urlparse
 
@@ -60,7 +61,6 @@ from .providers import (
 )
 from .sandbox import run_jobs_bounded
 from .textutil import (
-    _extract_urls_from_text,
     _is_pagination_link,
     _parse_fetch_receipt,
     _url_seen_key,

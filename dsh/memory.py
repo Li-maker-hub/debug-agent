@@ -240,7 +240,6 @@ class WorkingMemory:
     @staticmethod
     def _looks_failed(text: str) -> bool:
         t = str(text or "").strip()
-        low = t.lower()
         if not t:
             return True
         if t.startswith("ERROR:") or t.startswith("TOOL ERROR") or "Traceback (most recent call last)" in t:

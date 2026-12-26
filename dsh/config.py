@@ -7,7 +7,6 @@ import re
 import shutil
 import sys
 import time
-from typing import Any, Dict
 
 # ---------------------------------------------------------------------------
 # Constants / logging

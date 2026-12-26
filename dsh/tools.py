@@ -11,7 +11,6 @@ import requests
 
 from .agent_contract import classify_tool_result
 
-from .config import log
 from .fetching import FetchService
 from .sandbox import Sandbox
 from .skills import SKILL_REGISTRY

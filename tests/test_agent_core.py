@@ -23,7 +23,6 @@ import agent  # noqa: E402
 import chart  # noqa: E402
 import ciphers  # noqa: E402
 from agent_contract import (  # noqa: E402
-    OutputContract,
     answer_evidence_overlap,
     classify_tool_result,
     contract_instruction,
