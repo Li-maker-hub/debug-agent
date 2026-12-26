@@ -1,0 +1,14 @@
+{
+  "case": "minimal_mock_loop",
+  "prompt": "回答：2+2=4。只输出数字。",
+  "model": "fake-model",
+  "answer": "4",
+  "outputs": [],
+  "result_keys": ["answer", "outputs", "trace"],
+  "gate": {"ok": true, "reasons": [], "warnings": []},
+  "trace_events": [
+    {"seq": 0, "turn": 1, "time": 1798261648171, "role": "user", "content": "回答：2+2=4。只输出数字。"},
+    {"seq": 1, "turn": 1, "time": 1798261648172, "role": "assistant", "content": "4"},
+    {"seq": 2, "turn": 1, "time": 1798261648181, "role": "assistant", "content": "4"}
+  ]
+}
