@@ -34,9 +34,9 @@ python agent.py --baseurl <url> --key <token> prompt "<task>"
 - `agent.py`：薄入口（CLI → `run_agent` → `<hb_result>`）；`agent_contract.py`、`agent_memory.py`：兼容 shim。
 - `dsh/` 核心包：`dsh/config.py`、`dsh/loop.py`、`dsh/model.py`、`dsh/decision.py`、`dsh/answer.py`、`dsh/memory.py`、`dsh/fetching.py`、`dsh/workspace.py`、`dsh/sandbox.py`、`dsh/tools.py`、`dsh/providers.py`、`dsh/skills.py`、`dsh/net.py`、`dsh/textutil.py`、`dsh/trace.py`、`dsh/prompts.py`、`dsh/agent_contract.py`。
 - `skills/`：playbook + 2 个 provider；示例：`skills/searxng_search/skill.json`、`skills/searxng_search/provider.py`、`skills/crypto_cipher/skill.json`、`skills/attachment_clues/ocr.py`。大资产（`skills/attachment_clues/rec.onnx` 等）通过 release 资产分发，不入 git 跟踪，见下文“大资产”。
-- `tests/`：`test_agent_core.py`、`test_invariants.py`、`test_sandbox_paths.py`、`test_structured_finalizer.py`、`test_contract_model.py`、`test_report_metrics.py`、`test_skill_lint.py`、`test_run_heldout.py`、`fixtures/minimal_loop_trace.json`。
-- `evals/`：`run_eval.py` 离线回放回归套件（3 个手写 smoke case + 8 个脱敏真实 trace 冻结回放 case）、`run_heldout.py` 真实模型 held-out/OOD runner、`replay_model.py` 本地 OpenAI 兼容回放服务、`heldout/` 冻结 held-out 集、`ood/` 分布外鲁棒集、`live_web/` 真联网检索草案（draft，未冻结、不跑不计分）；详见 `evals/README.md`。
-- `scripts/`：`check.ps1` 一键检查、`skill_lint.py` playbook 五段与黑名单校验、`fetch_assets.py` 大资产校验/拉取、`report_metrics.py` 主指标/契约调用统计/失败分类与冻结 manifest 校验。
+- `tests/`：`test_agent_core.py`、`test_invariants.py`、`test_sandbox_paths.py`、`test_structured_finalizer.py`、`test_contract_model.py`、`test_report_metrics.py`、`test_skill_lint.py`、`test_run_heldout.py`、`test_verify_live_web.py`、`fixtures/minimal_loop_trace.json`。
+- `evals/`：`run_eval.py` 离线回放回归套件（3 个手写 smoke case + 8 个脱敏真实 trace 冻结回放 case）、`run_heldout.py` 真实模型 held-out/OOD runner、`replay_model.py` 本地 OpenAI 兼容回放服务、`heldout/` 冻结 held-out 集、`ood/` 分布外鲁棒集、`live_web/` 真联网检索草案（draft，未冻结、不跑不计分，含人工核验清单）；详见 `evals/README.md`。
+- `scripts/`：`check.ps1` 一键检查、`skill_lint.py` playbook 五段与黑名单校验、`fetch_assets.py` 大资产校验/拉取、`report_metrics.py` 主指标/契约调用统计/失败分类与冻结 manifest 校验、`verify_live_web.py` live_web 草案结构与来源可达性核验清单生成。
 - 入口：`dsh_agent.cmd`（调用 `agent.py`）与 `dsh_agent.exe`（由 `tools/launcher.cs` 编译的启动器，release 资产）。
 - `tools/launcher.cs`、`tools/crypto_cli.cpp`、`README.md`、`CHANGELOG.md`。
 
@@ -86,7 +86,7 @@ python agent.py --baseurl <url> --key <token> prompt "<task>"
 python -m unittest discover -s tests
 ```
 
-当前测试数：以 `python -m unittest discover -s tests` 实跑输出为准，当前为 **188**（`tests/test_agent_core.py` + `tests/test_invariants.py` + `tests/test_sandbox_paths.py` + `tests/test_structured_finalizer.py` + `tests/test_contract_model.py` + `tests/test_report_metrics.py` + `tests/test_skill_lint.py` + `tests/test_run_heldout.py`）。
+当前测试数：以 `python -m unittest discover -s tests` 实跑输出为准，当前为 **191**（`tests/test_agent_core.py` + `tests/test_invariants.py` + `tests/test_sandbox_paths.py` + `tests/test_structured_finalizer.py` + `tests/test_contract_model.py` + `tests/test_report_metrics.py` + `tests/test_skill_lint.py` + `tests/test_run_heldout.py` + `tests/test_verify_live_web.py`）。
 
 一键检查（py_compile + unittest + skill_lint + 提示词/术语门禁 + ruff）：
 
@@ -101,30 +101,39 @@ powershell -ExecutionPolicy Bypass -File scripts/check.ps1
   `python evals/run_heldout.py`；OOD 加
   `--tasks evals/ood/tasks.jsonl --answers evals/ood/answers.jsonl --runs-root evals/ood_runs`；冒烟用 `--only w01,w02` 或 `--limit N`；产物写入 `evals/heldout_runs/<时间戳>/`（OOD 为 `evals/ood_runs/`）并自动生成 `metrics.json`，详见 `evals/README.md`。
 - held-out 与 OOD 集题目/答案分区冻结，先冻结再调、调完才看分，详见 `evals/heldout/README.md` 与 `evals/ood/README.md`。
-- `evals/live_web/` 是 20 题真联网检索草案（多跳/时效/官方页面，无 `files`）：manifest 标 `status: draft`、`frozen: false`，需主人人工核验答案后由主人冻结 v1，本轮不计入成绩、不跑模型。
+- `evals/live_web/` 是 20 题真联网检索草案（多跳/时效/官方页面，无 `files`）：manifest 标 `status: draft`、`frozen: false`，需主人人工核验答案后由主人冻结 v1，本轮不计入成绩、不跑模型。核验脚手架：`python scripts/verify_live_web.py`（默认用 requests 检查来源 URL 可达性并写入 `evals/live_web/VERIFY_CHECKLIST.md`；`--offline` 跳过网络检查）；脚本只读 tasks/draft、不改答案与 manifest、不冻结、不跑模型。
 - 指标报告：`python scripts/report_metrics.py --input evals/report.json`；主指标为任务成功率 / 字段级准确率 / 拒答率 / 误拒率 / 平均轮次 / token，超时与格式错误仅作为 health 指标，失败归入 8 类（检索未召回 / 证据矛盾 / 格式错 / 门禁误杀 / 超时 / 算错 / 契约误判 / 模型拒答）。
 
 ### 首考成绩（heldout-v2）与 OOD 分布外水位
 
-`heldout-v2` 首跑（`evals/heldout_runs/20261226_180052`，120 题，`deepseek-v4.1-flash`，本地快代理，4 并发）：
+模型 `deepseek-v4.1-flash`，本地快代理，4 并发；全部为冻结集新时间戳 run 目录结果。
 
-| 指标 | heldout-v2 首跑 | OOD 首考（修复前） | OOD 复跑（修复后） |
-|---|---:|---:|---:|
-| 任务成功率 | 97.5% (117/120) | 97.2% (35/36) | 100.0% (36/36) |
-| 字段级准确率 | 97.5% | 97.2% | 100.0% |
-| 拒答率 | 0.8% (1) | 2.8% (1) | 0.0% (0) |
-| 误拒率 | 0.8% (1/120) | 2.8% (1/36) | 0.0% (0/36) |
-| 平均轮次 | 3.592 | 3.722 | 3.778 |
-| 平均 Token | 9734.7 | 10011.4 | 10222.4 |
-| 平均耗时 | 4.969s | 4.738s | 4.680s |
-| 总耗时 | 150.656s | 44.203s | 44.703s |
-| Health（超时/格式错/进程异常） | 全绿（0/0/0） | 全绿（0/0/0） | 全绿（0/0/0） |
-| Contract 模型调用 | 55 次 / 45.8%（重算） | 0 次 / 0.0% | 1 次 / 2.8% |
-| 失败分布 | retrieval_miss 1、gate_false_reject 1、wrong_answer 1 | gate_false_reject 1，其余 7 类为 0 | 全 0（8 类） |
+| 指标 | heldout-v2 首跑 | heldout-v2 复跑 | OOD 首考 | OOD 全量复跑 |
+|---|---:|---:|---:|---:|
+| run 目录 | `evals/heldout_runs/20261226_180052` | `evals/heldout_runs/20261226_211927` | `evals/ood_runs/20261226_193116` | `evals/ood_runs/20261226_211835` |
+| 任务成功率 | 97.5% (117/120) | **98.3% (118/120)** | 97.2% (35/36) | **100.0% (36/36)** |
+| 字段级准确率 | 97.5% | 98.3% | 97.2% | 100.0% |
+| 拒答率 | 0.8% (1) | 0.0% (0) | 2.8% (1) | 0.0% (0) |
+| 误拒率 | 0.8% (1/120) | 0.0% (0/120) | 2.8% (1/36) | 0.0% (0/36) |
+| 平均轮次 | 3.592 | 3.575 | 3.722 | 3.639 |
+| 平均 Token | 9734.7 | 9418.8 | 10011.4 | 9710.5 |
+| 总 Token | 1,168,165 | 1,130,260 | 360,411 | 349,578 |
+| 平均耗时 | 4.969s | 3.826s | 4.738s | 4.640s |
+| 总耗时 (wall) | 150.656s | 116.891s | 44.203s | 43.297s |
+| Health（超时/格式错/进程异常） | 全绿（0/0/0） | 全绿（0/0/0） | 全绿（0/0/0） | 全绿（0/0/0） |
+| Contract 模型调用 | 55 次 / 45.8%（重算，占模型调用 11.3%） | 5 次 / 4.2%（占模型调用 1.6%） | 0 次 / 0.0% | 1 次 / 2.8%（占模型调用 1.0%） |
+| 失败分布 | retrieval_miss 1、gate_false_reject 1、wrong_answer 1 | retrieval_miss 2（其余 7 类为 0） | gate_false_reject 1（其余 7 类为 0） | 全 0（8 类） |
 
-分项成功率：heldout-v2 为 code 20/20、crypto 19/20、file 20/20、reasoning 20/20、table 20/20、web 18/20；OOD 首考为 code 6/6、crypto 5/6、file 6/6、reasoning 6/6、table 6/6、web 6/6；修复后 OOD 复跑 6 类全部 6/6（完整分项表见 `evals/README.md`）。
+分项成功率：heldout-v2 复跑 6 类为 code 20/20、crypto 20/20、file 20/20、reasoning 20/20、table 20/20、web 18/20（首跑 crypto 19/20、web 18/20，其余 4 类 20/20）；OOD 全量复跑 6 类全部 6/6（首考 crypto 5/6，其余 5 类 6/6）。完整分项、拒答率与耗时表见 `evals/README.md`。
 
-注意：以上耗时来自**本地快代理，4.97s/题不可外推到线上**（线上单轮约 17s，预算与契约调用需按线上延迟另算）；且 heldout-v2 的 web 类已改为本地镜像 HTML，heldout-v2 的 97.5% 不是真联网检索成绩，**OOD（英文/注入/干扰/镜像站）才是分布外水位**（首考 97.2%，修复 `truncated_long_answer` 误杀与契约英文信号后复跑 36/36；OOD 仅 36 题，且 web 类仍为本地镜像，真联网通用性看 `live_web/` 草案，待主人核验冻结 v1 后再跑）。
+修复复跑验收：
+- `w07` 单题复跑（`evals/heldout_runs/20261226_211813`）：输出 `10:07`，`gate.ok=true`，4 轮 / 11,640 tokens / 4.593s，contract fallback 0 次。
+- `o_k01` 单题复跑（`evals/ood_runs/20261226_211818`）：输出完整大写多词明文，`gate.ok=true`，3 轮 / 8,224 tokens / 3.406s，contract fallback 0 次。
+- heldout 复跑新增失败 `w02`、`w10` 归入 `retrieval_miss`；不再有 `gate_false_reject` / 拒答 / 误拒。
+
+**OOD（英文/注入/干扰/镜像站）才是分布外水位**：OOD 首考 97.2%（唯一失败为 `o_k01` 被 `truncated_long_answer` 误杀），修复截断前缀判定与双语契约信号后全量复跑 100.0% (36/36)。但 OOD 仅 36 题，且 heldout-v2/OOD 的 web 类都是本地镜像 HTML，不能替代真联网能力评估；`evals/live_web/` 仍是 20 题 draft（`frozen: false`），需主人按 `VERIFY_CHECKLIST.md` 逐题核验并冻结 v1 后再跑一局真联网检索。
+
+**耗时口径提醒**：以上均为本地快代理成绩，**本地快代理 4.97s/题（复跑 3.83s/题）不可外推到线上**（线上单轮约 17s；P0-3 已加 60s 剩余预算安全阀并收紧纯格式题契约触发，但线上总耗时与超时率需在线上代理实测）。
 
 ## Known limitations
 

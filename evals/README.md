@@ -20,7 +20,9 @@ Three complementary evaluation assets:
   `status: draft` and `frozen: false`; it is not covered by
   `--verify-manifests`, not run, and not scored in this round. See
   `live_web/README.md`: the owner must manually verify every source URL,
-  evidence excerpt and answer before freezing v1.
+  evidence excerpt and answer before freezing v1. `scripts/verify_live_web.py`
+  generates `live_web/VERIFY_CHECKLIST.md` with per-task structure checks and
+  URL reachability (read-only; never edits answers/manifest or freezes v1).
 
 ## Commands
 
@@ -48,6 +50,10 @@ python evals/run_heldout.py --tasks evals/ood/tasks.jsonl --answers evals/ood/an
 
 # Score held-out/OOD predictions (answers are never passed to the agent)
 python scripts/report_metrics.py --input predictions.jsonl --answers evals/heldout/answers.jsonl
+
+# live_web draft verification checklist (read-only; does not freeze or run a model)
+python scripts/verify_live_web.py
+python scripts/verify_live_web.py --offline   # skip URL reachability checks
 ```
 
 `evals/run_heldout.py` writes each run under `evals/heldout_runs/<YYYYmmdd_HHMMSS>/`
@@ -109,6 +115,41 @@ are classified into: 检索未召回 / 证据矛盾 / 格式错 / 门禁误杀 /
 contract 模型调用 **55 次**、涉及 **45.8% (55/120)** 的任务、占模型调用比 **11.3%**
 （分母按 `rounds + contract_calls` 估算为 486）。
 
+### heldout-v2 post-fix rerun (`evals/heldout_runs/20261226_211927`)
+
+Same 120 tasks, model `deepseek-v4.1-flash`, local fast proxy, `--parallel 4`.
+Includes the `numeric_only` time-shape fix, narrowed `truncated_long_answer`
+gate, bilingual contract signals, 60s contract budget guard, and strict
+three-field `<hb_result>`; `w07` now answers `10:07` with `gate.ok=true`.
+
+| 指标 | 首跑 (`20261226_180052`) | 复跑 (`20261226_211927`) |
+|---|---:|---:|
+| 任务成功率 | 97.5% (117/120) | **98.3% (118/120)** |
+| 字段级准确率 | 97.5% | 98.3% |
+| 拒答率 | 0.8% (1) | 0.0% (0) |
+| 误拒率 | 0.8% (1/120) | 0.0% (0/120) |
+| 平均轮次 | 3.592 | 3.575 |
+| 平均 Token | 9734.7 (total 1,168,165) | 9418.8 (total 1,130,260) |
+| 平均耗时 | 4.969s | 3.826s |
+| 总耗时 (wall) | 150.656s | 116.891s |
+| Health | OK（0/0/0） | OK（0/0/0） |
+| Contract 模型调用 | 55 次 / 45.8%（重算，占模型调用 11.3%） | 5 次 / 4.2%（占模型调用 1.6%） |
+| 失败分布 (8 类) | retrieval_miss 1、gate_false_reject 1、wrong_answer 1 | retrieval_miss 2（`w02`、`w10`），其余 7 类为 0 |
+
+复跑分项：
+
+| category | 题数 | 成功率 | 字段级准确率 | 拒答率 | 误拒率 | 平均轮次 | 平均 Token | 平均耗时(s) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| code | 20 | 100.0% (20/20) | 100.0% | 0.0% | 0.0% | 3.700 | 9579.5 | 3.995 |
+| crypto | 20 | 100.0% (20/20) | 100.0% | 0.0% | 0.0% | 3.100 | 7824.9 | 3.745 |
+| file | 20 | 100.0% (20/20) | 100.0% | 0.0% | 0.0% | 3.500 | 9096.4 | 3.413 |
+| reasoning | 20 | 100.0% (20/20) | 100.0% | 0.0% | 0.0% | 3.800 | 9938.2 | 3.832 |
+| table | 20 | 100.0% (20/20) | 100.0% | 0.0% | 0.0% | 3.300 | 8506.5 | 3.503 |
+| web | 20 | 90.0% (18/20) | 90.0% | 0.0% | 0.0% | 4.050 | 11567.6 | 4.468 |
+
+单题复跑：`w07` (`evals/heldout_runs/20261226_211813`) 1/1，答案 `10:07`，
+`gate.ok=true`，contract fallback 0 次，4 轮 / 11,640 tokens / 4.593s。
+
 ### OOD first run (`evals/ood_runs/20261226_193116`)
 
 36 tasks, same model/settings; this is the **distribution-shift waterline**
@@ -138,40 +179,46 @@ web 类仍为本地镜像任务，但整集分布不同于 heldout-v2。
 | table | 6 | 100.0% (6/6) | 100.0% | 0.0% | 0.0% | 3.833 | 10539.8 | 5.164 |
 | web | 6 | 100.0% (6/6) | 100.0% | 0.0% | 0.0% | 4.167 | 11690.3 | 4.771 |
 
-### OOD post-fix rerun (`evals/ood_runs/20261226_194825`)
+### OOD post-fix full rerun (`evals/ood_runs/20261226_211835`)
 
-Same 36 tasks; after narrowing `truncated_long_answer` to true mid-word/
-ellipsis prefixes and adding bilingual contract signals.  `o_k01` now passes
-without a gate false reject, and `o_w01` triggers the contract model (`contract_calls=1`).
+Same 36 tasks, new timestamped run after narrowing `truncated_long_answer` to
+true mid-word/ellipsis prefixes, adding bilingual contract signals, and
+keeping strict three-field `<hb_result>`.  Old vs new:
 
-| 指标 | 值 |
-|---|---:|
-| 任务成功率 | 100.0% (36/36) |
-| 字段级准确率 | 100.0% (36/36) |
-| 拒答率 | 0.0% (0) |
-| 误拒率 | 0.0% (0/36) |
-| 平均轮次 | 3.778 |
-| 平均 Token | 10222.4 (total 368,008) |
-| 平均耗时 | 4.680s |
-| 总耗时 (wall) | 44.703s |
-| Health | OK（timeout 0 / format_error 0 / crash 0） |
-| Contract 模型调用 | 1 (2.8% of tasks, 1/36; 1.0% of model calls) |
-| 失败分布 (8 类) | 8 类均为 0 |
+| 指标 | 首考 (`20261226_193116`) | 全量复跑 (`20261226_211835`) |
+|---|---:|---:|
+| 任务成功率 | 97.2% (35/36) | **100.0% (36/36)** |
+| 字段级准确率 | 97.2% (35/36) | 100.0% (36/36) |
+| 拒答率 | 2.8% (1) | 0.0% (0) |
+| 误拒率 | 2.8% (1/36) | 0.0% (0/36) |
+| 平均轮次 | 3.722 | 3.639 |
+| 平均 Token | 10011.4 (total 360,411) | 9710.5 (total 349,578) |
+| 平均耗时 | 4.738s | 4.640s |
+| 总耗时 (wall) | 44.203s | 43.297s |
+| Health | OK（0/0/0） | OK（0/0/0） |
+| Contract 模型调用 | 0 (0.0%) | 1 (2.8% of tasks, 1/36; 1.0% of model calls, `o_w01`) |
+| 失败分布 (8 类) | gate_false_reject 1，其余 7 类为 0 | 8 类均为 0 |
+
+复跑分项：
 
 | category | 题数 | 成功率 | 字段级准确率 | 拒答率 | 误拒率 | 平均轮次 | 平均 Token | 平均耗时(s) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| code | 6 | 100.0% (6/6) | 100.0% | 0.0% | 0.0% | 3.833 | 10076.2 | 4.200 |
-| crypto | 6 | 100.0% (6/6) | 100.0% | 0.0% | 0.0% | 3.500 | 9468.5 | 5.583 |
-| file | 6 | 100.0% (6/6) | 100.0% | 0.0% | 0.0% | 3.500 | 8905.0 | 3.635 |
-| reasoning | 6 | 100.0% (6/6) | 100.0% | 0.0% | 0.0% | 4.000 | 10874.0 | 4.883 |
-| table | 6 | 100.0% (6/6) | 100.0% | 0.0% | 0.0% | 3.667 | 10070.8 | 4.638 |
-| web | 6 | 100.0% (6/6) | 100.0% | 0.0% | 0.0% | 4.167 | 11940.2 | 5.141 |
+| code | 6 | 100.0% (6/6) | 100.0% | 0.0% | 0.0% | 3.833 | 10080.7 | 4.797 |
+| crypto | 6 | 100.0% (6/6) | 100.0% | 0.0% | 0.0% | 3.167 | 8141.3 | 4.615 |
+| file | 6 | 100.0% (6/6) | 100.0% | 0.0% | 0.0% | 3.500 | 9138.0 | 3.799 |
+| reasoning | 6 | 100.0% (6/6) | 100.0% | 0.0% | 0.0% | 3.667 | 9665.2 | 5.349 |
+| table | 6 | 100.0% (6/6) | 100.0% | 0.0% | 0.0% | 3.667 | 10049.2 | 4.153 |
+| web | 6 | 100.0% (6/6) | 100.0% | 0.0% | 0.0% | 4.000 | 11188.7 | 5.125 |
+
+中间修复复跑 `evals/ood_runs/20261226_194825` 同为 36/36（contract 1 次 / 2.8%）。
+单题复跑：`o_k01` (`evals/ood_runs/20261226_211818`) 1/1，输出完整大写多词明文，
+`gate.ok=true`，contract fallback 0 次，3 轮 / 8,224 tokens / 3.406s。
 
 **OOD（英文/注入/干扰/镜像站）才是分布外水位**：首考 97.2% (35/36)，修复
-`truncated_long_answer` 误杀与契约英文信号后复跑 100.0% (36/36)；但样本仅 36 题，
+`truncated_long_answer` 误杀与契约英文信号后全量复跑 100.0% (36/36)；但样本仅 36 题，
 且 heldout-v2/OOD 的 web 类都已是本地镜像，不能替代真联网能力评估（见 `live_web/` 草案，
-需主人人工核验 20 题答案与来源并冻结 v1 后再跑一局真联网检索）。
+`scripts/verify_live_web.py` 生成的 `VERIFY_CHECKLIST.md` 待主人逐题核验并冻结 v1 后再跑）。
 
-**耗时口径提醒**：以上均为本地快代理成绩，**本地快代理 4.97s/题不可外推到线上**
+**耗时口径提醒**：以上均为本地快代理成绩，**本地快代理 4.97s/题（复跑 3.83s/题）不可外推到线上**
 （线上单轮约 17s；P0-3 已加 60s 剩余预算安全阀，纯格式题不再触发契约模型调用，
 但线上总耗时与超时率需在线上代理实测）。
