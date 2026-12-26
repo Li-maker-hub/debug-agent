@@ -384,6 +384,30 @@ python run_real_eval.py --tasks evals/hard/tasks.jsonl --answers evals/hard/answ
 - **hard-v1 全量复跑**（新 run `hard_runs/20261226_232724`，默认 Phase 1 + P0-B + v4d）：**39/42 = 92.86%**（code 7/7、crypto 5/7、file 7/7、reasoning 7/7、table 6/7、web 7/7）；avg rounds 6.071 / avg tok 31,230.4 / total tok 1,311,677 / avg elapsed 23.304s / wall 266.187s。verify 42（pass 38 / revise 3 / error 1），**corrected_used 2**：`h_w06` `33.2→33.20` 改对；`h_k04` revise 后仍是错串；`h_f03` revise 无 corrected。相对基线 `224425` 38/42 +1 题，相对 G4 40/42 -1 题（`h_k02` 模型执行 `listdir('..')` 被 strict sandbox 拦截后把 `PermissionError...` 当答案，verify 仅剩 1.5s 超时）。不宣称架构稳定提升。
 - **冻结集数据疑点（只记录不改）**：`h_t05` 题面数据算得 `3.58`、冻结答案为 `14.25`；`h_k04` 题面步骤推得 `REVLIS REVIR ETAG`、冻结答案为 `SILVER RIVER GATE`。verifier 对两者判 pass 合理；后续需新版本 hard-v2 才能重制。
 
+### Phase 3：证据库与引用作答（T9/T10，2026-12-26）
+
+**T9 Evidence Store**：
+- `HB_EVIDENCE_STORE` 默认开（`0/false/off/no` 回退旧行为）。`WorkingMemory` 每条证据完整保留 `id/kind/source/url/quote/supports_fields/observed_at/status/tool/chars`，`quote` 上限 1200 字符且长摘要保留关键句；id 稳定唯一（`E1..`，同 key 替换不换 id）。
+- 每个任务 debug 目录写 `evidence_store.json`：`{version:1, enabled:true, total:N, shown:M, entries:[{id,kind,source,url,quote,supports_fields,observed_at,status,tool,chars}]}`；样例来自 heldout 新 run：`{"id":"E1","kind":"computation","source":"run_python","url":"","quote":"11","supports_fields":[1],"observed_at":1798299487.927,"status":"ok","tool":"run_python","chars":2}`。
+- `digest()` = “Evidence index”（每条 id/tool/source + 短摘）+ “Latest complete”（最新 2 条较完整摘要），预算内收缩保留 Status；`read_evidence(id)` 可回读；summary 记 `evidence_total/evidence_shown/evidence_store_enabled/evidence_store_file`。
+- 单测 `tests/test_phase3_evidence_store.py` 4 条（长证据 quote 不丢、id 稳定唯一与回读、digest 预算内保留索引、落盘结构与开关回退）。
+
+**T10 引用作答与校验**：
+- finalizer 结构化 JSON 增加 `evidence_ids:[int|str]`；纯文本答案尾部 `[EVIDENCE: 1,3]`（兼容 `E2,E4`）由 `extract_evidence_marker` 解析为规范 `["E1","E3"]`，`clean_final_answer` 剥离尾部标记，最终 answer 与无标记一致。
+- gate 校验引用存在性：有效引用记 `answer_evidence_ids` / `evidence_coverage`（`min(1, 有效引用数/证据总数)`）；未知 id 记 warning `finalizer_unknown_evidence_id`、无引用记 warning `uncited_answer`，均不拒答不重试；`gate_report` 与 summary 顶层同步字段。
+- `report_metrics.py` primary 新增 `cited_evidence_rate/cited_answers/uncited_answers/avg_evidence_coverage`，顶层新增 `citations`（含 `evidence_total/evidence_shown`）与 Markdown 表。
+- 单测 `tests/test_phase3_citations.py` 6 条（标记剥离、结构化合法引用、无引用/越界 id 仅 warning、尾部标记端到端、env 关闭、metrics 表格）；`tests/test_structured_finalizer.py` 旧 unknown-id 重试测试改为 warning 不重试。全量 **248 tests OK**，PS5.1 `check.ps1` all passed。
+
+**收尾 heldout/OOD 复跑（默认配置，新时间戳目录，不当作能力提升）**：
+
+| 集合 | run 目录 | 成功率 | 平均轮次 | 平均 Token / 总 Token | 平均耗时 / wall | cited / uncited / rate / avg coverage | 证据 total/shown |
+|---|---|---:|---:|---:|---:|---|---|
+| heldout-v2 | `heldout_runs/20261226_233726` | **118/120 = 98.33%** | 3.533 | 9,364.1 / 1,123,695 | 3.704s / 113.047s | 0 / 120 / 0.0% / 0.0% | 172 / 144 |
+| OOD | `ood_runs/20261226_233932` | **36/36 = 100%** | 3.639 | 9,791.5 / 352,494 | 4.135s / 38.672s | 0 / 36 / 0.0% / 0.0% | 55 / 43 |
+
+- heldout 118/120 处于既有均值 118.5±2.12 区间，OOD 36/36 为既有 35.5±0.71 上界，均未回归。
+- **引用率 0.0% 如实记录**：默认 heldout/OOD 题目走 research 直答（heldout 120/120 `structured_finalizer=false`、`finalizer_calls=0`），未走 finalizer 引用路径，gate 对全部任务只记 `uncited_answer` 警告；引用记录/校验由单测与结构化输出路径验证，默认全量引用率待后续把引用要求推广到直答路径或启用结构化 finalizer 后再提升。
+
 **耗时口径提醒**：以上均为本地快代理成绩，**本地快代理 4.97s/题（复跑 3.83s/题）不可外推到线上**
 （线上单轮约 17s；P0-3 已加 60s 剩余预算安全阀，纯格式题不再触发契约模型调用，
 但线上总耗时与超时率需在线上代理实测）。
