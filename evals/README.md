@@ -44,9 +44,16 @@ python evals/run_heldout.py
 # or pass credentials/model as flags:
 python evals/run_heldout.py --base-url "<model base url>" --api-key "<api key>" --model "<model name>"
 
-# Smoke run / reuse for OOD
+# Smoke run / reuse for OOD / stability repeat runs
 python evals/run_heldout.py --only w01,w02
-python evals/run_heldout.py --tasks evals/ood/tasks.jsonl --answers evals/ood/answers.jsonl --runs-root evals/ood_runs --parallel 4
+python evals/run_heldout.py --repeat 2
+python evals/run_heldout.py --tasks evals/ood/tasks.jsonl --answers evals/ood/answers.jsonl --runs-root evals/ood_runs --parallel 4 --repeat 2
+
+# Aggregate mean/std/min-max across runs (accepts run dirs, metrics.json, or globs)
+python scripts/aggregate_runs.py evals/heldout_runs/20261226_214000 evals/heldout_runs/20261226_214156 --out aggregate.json
+
+# Read-only contract fallback audit for one run (writes contract_audit.md/.json under the run dir)
+python scripts/contract_audit.py evals/heldout_runs/20261226_214156
 
 # Score held-out/OOD predictions (answers are never passed to the agent)
 python scripts/report_metrics.py --input predictions.jsonl --answers evals/heldout/answers.jsonl
@@ -75,6 +82,14 @@ still written into the run directory rather than the temporary workspace.
 `scripts/report_metrics.py` infers 1 contract call when
 `contract_source=="model"` (logged on stderr), and estimates `model_calls` as
 `rounds + contract_calls` when missing.
+
+`--repeat N` runs the whole set N times sequentially, always creating a fresh
+timestamped run directory per repeat (with `repeat_index`/`repeat_total` in
+`run_meta.json`); existing run directories are never overwritten.  The runner
+reads each task's debug summary `gate` to populate `model_unavailable` and
+`submission_blocked`, synthesizes the legacy `error` protocol when
+`<hb_result>` has no error, and falls back to the old logic with a warning if
+a summary is missing; health/API-unavailable alerts therefore stay active.
 
 `scripts/report_metrics.py` treats timeouts and format errors as health
 indicators only; primary metrics are task success rate, field-level accuracy,
@@ -218,6 +233,51 @@ keeping strict three-field `<hb_result>`.  Old vs new:
 `truncated_long_answer` 误杀与契约英文信号后全量复跑 100.0% (36/36)；但样本仅 36 题，
 且 heldout-v2/OOD 的 web 类都已是本地镜像，不能替代真联网能力评估（见 `live_web/` 草案，
 `scripts/verify_live_web.py` 生成的 `VERIFY_CHECKLIST.md` 待主人逐题核验并冻结 v1 后再跑）。
+
+### 稳定性复跑（`--repeat 2`，2026-12-26 收尾轮）
+
+同一代码、本地快代理、`--parallel 4`；每个 repeat 写入新时间戳目录，不覆盖旧 run。
+样本标准差使用 `ddof=1`（单次为 0），由 `scripts/aggregate_runs.py` 计算。
+
+- heldout #1：`evals/heldout_runs/20261226_214000` — 116/120（96.7%）
+- heldout #2：`evals/heldout_runs/20261226_214156` — 117/120（97.5%）
+- OOD #1：`evals/ood_runs/20261226_213828` — 36/36（100.0%）
+- OOD #2：`evals/ood_runs/20261226_213906` — 36/36（100.0%）
+
+| 指标 | heldout mean ± std | heldout min–max | OOD mean ± std | OOD min–max |
+|---|---:|---:|---:|---:|
+| task_success_rate | 97.08% ± 0.59% | 96.67%–97.50% | 100.00% ± 0.00% | 100.00%–100.00% |
+| task_successes | 116.50 ± 0.71 | 116–117 | 36.00 ± 0.00 | 36–36 |
+| avg_rounds | 3.5205 ± 0.0530 | 3.4830–3.5580 | 3.6945 ± 0.0389 | 3.6670–3.7220 |
+| avg_tokens | 9,248.10 ± 193.89 | 9,111.00–9,385.20 | 9,870.35 ± 119.01 | 9,786.20–9,954.50 |
+| avg_elapsed_s | 3.825s ± 0.052s | 3.788s–3.862s | 4.279s ± 0.218s | 4.125s–4.434s |
+| wall_time_s | 116.516s ± 0.619s | 116.078s–116.953s | 39.695s ± 2.530s | 37.906s–41.484s |
+| contract_model_calls | 5.00 ± 0.00 | 5–5 | 1.00 ± 0.00 | 1–1 |
+| contract_call_task_ratio | 4.17% ± 0.00% | 4.17%–4.17% | 2.78% ± 0.00% | 2.78%–2.78% |
+
+逐次分项成功率（heldout；OOD 两次 6 类全部 6/6）：
+
+| category | heldout #1 | heldout #2 | heldout mean ± std |
+|---|---:|---:|---:|
+| code | 20/20 | 20/20 | 100.00% ± 0.00% |
+| crypto | 20/20 | 20/20 | 100.00% ± 0.00% |
+| file | 20/20 | 19/20 | 97.50% ± 3.54% |
+| reasoning | 19/20 | 20/20 | 97.50% ± 3.54% |
+| table | 20/20 | 20/20 | 100.00% ± 0.00% |
+| web | 17/20 | 18/20 | 87.50% ± 3.54% |
+
+逐次失败题与波动说明：
+- heldout #1 (116/120)：`w04` “8 月 18 日”、`w10` “5 月 1 日”、`w15` 341.0（期望 328.5，wrong_answer）、`r08` “取到红球的概率是 2/5”（期望 2/5）；失败分类 retrieval_miss 3、wrong_answer 1。
+- heldout #2 (117/120)：`w04`、`w10`、`f05`（fallback_abstain，gate_false_reject）；失败分类 retrieval_miss 2、gate_false_reject 1。
+- 与基线 `20261226_211927`（118/120，失败 `w02` “1911 沈岚”、`w10`）相比，两次新跑差 1 题、与基线差 1–2 题；`w02` 在新两次均答对 `1911 沈`，`w10` 三次均因空格格式判错；`w04`/`w15`/`r08`/`f05` 为输出空格、措辞、计算或门禁采样波动，不是代码回归（本轮未改解题逻辑或 grader）。健康检查全部 OK，timeout/format_error/crash 均为 0。
+
+**评测口径（w17 / w02）**：
+- `w17` 题面明确要求“只输出数字”；按题面口径 `27.5%` 属格式不合规，但现行 numeric grader 会剥离末尾 `%`（`_as_number`），因此 heldout #1 的 `27.5%` 被当前 `report_metrics.py` 判为正确。本轮**不修改 grader**，也未生成 `metrics.recheck.json`（grader 未变更）；严格格式判定以题面约束和 health/格式口径为准。
+- `w02` 题面问“首席制图员的姓氏”，答“1911 沈岚”属**输出粒度误差（姓氏题答全名）**，判错合理，不改答案与 `accept`。
+
+**契约 fallback 审计**：`scripts/contract_audit.py` 只读扫描 `raw/*/result.json`，输出 `contract_audit.md` 与 `contract_audit.json` 到 run 目录。heldout #2：115 道 fallback 中 114 道题面含显式格式词（99.13%，均为“只输出”），debug contract 全部为 `mode=concise`（114 道 `explicit_concise=true`、67 道 `numeric_only=true`）；OOD #2：35 道 fallback 中 31 道含 `Output only`（88.57%），全部 `mode=concise`（31 道 `explicit_concise`、19 道 `numeric_only`）。结论：低契约模型调用率（4.17% / 2.78%）是 fallback 确定性 contract 已足够承接短格式/单值题，**未见明显信号漏触发**；未修改 `contract_needs_model`。
+
+**live_web 草案状态**：`evals/live_web/` 仍为 `status: draft`、`frozen: false`，未冻结、未跑模型、不计分。`VERIFY_CHECKLIST.md` 重新生成后 24/26 条来源 URL 返回 HTTP 2xx；IMF 403、BLS ReadTimeout 两条在对应题下以 ⚠️ 标出“待主人人工打开确认/替换来源”，并记录 HTTP 状态 / 最终 URL / 错误类型 detail；待主人逐题核验后再冻结 v1。
 
 **耗时口径提醒**：以上均为本地快代理成绩，**本地快代理 4.97s/题（复跑 3.83s/题）不可外推到线上**
 （线上单轮约 17s；P0-3 已加 60s 剩余预算安全阀，纯格式题不再触发契约模型调用，
