@@ -398,6 +398,8 @@ def normalize_records(
     answers: Dict[str, Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
     normalized: List[Dict[str, Any]] = []
+    inferred_contract_tasks = 0
+    estimated_model_calls_tasks = 0
     for idx, rec in enumerate(raw_records):
         rid = str(rec.get("id") or rec.get("task_id") or rec.get("case_id") or f"rec_{idx+1}")
         category = str(rec.get("category") or rec.get("type") or rec.get("task_type") or rec.get("family") or "unknown").lower()
@@ -479,6 +481,16 @@ def normalize_records(
                 1 for call in rec["llm_calls"]
                 if isinstance(call, dict) and str(call.get("phase") or "") == "contract"
             ))
+        if contract_calls is None and str(rec.get("contract_source") or "").lower() == "model":
+            contract_calls = 1.0
+            inferred_contract_tasks += 1
+        # Older prediction files only carried rounds/contract_source.  Estimate
+        # the model-call denominator for the contract share as
+        # rounds + contract_calls, and say so in the log instead of hiding it.
+        if model_calls is None and isinstance(rounds, (int, float)):
+            est_contract = float(contract_calls) if isinstance(contract_calls, (int, float)) else 0.0
+            model_calls = float(max(0, int(round(rounds))) + int(est_contract))
+            estimated_model_calls_tasks += 1
 
         tokens: Optional[float] = None
         for key in ("tokens", "total_tokens", "tokens_used"):
@@ -531,6 +543,18 @@ def normalize_records(
             "has_spec": spec is not None,
             "allow_refusal": allow_refusal,
         })
+    if inferred_contract_tasks:
+        print(
+            f"[report_metrics] contract_calls missing for {inferred_contract_tasks} task(s); "
+            "inferred 1 per task from contract_source=model",
+            file=sys.stderr,
+        )
+    if estimated_model_calls_tasks:
+        print(
+            f"[report_metrics] model_calls missing for {estimated_model_calls_tasks} task(s); "
+            "estimated model_calls = rounds + contract_calls for contract_call_model_share",
+            file=sys.stderr,
+        )
     return normalized
 
 

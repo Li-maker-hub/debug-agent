@@ -193,6 +193,8 @@ def read_debug_telemetry(debug_dir: Path) -> Dict[str, Any]:
     result: Dict[str, Any] = {
         "tokens": None,
         "contract_source": None,
+        "contract_calls": None,
+        "model_calls": None,
         "gate": None,
         "summary_file": str(summary_path) if summary_path else None,
     }
@@ -207,6 +209,13 @@ def read_debug_telemetry(debug_dir: Path) -> Dict[str, Any]:
     result["tokens"] = _synthetic_tokens(summary)
     source = summary.get("contract_source")
     result["contract_source"] = str(source) if isinstance(source, str) and source else None
+    calls = summary.get("llm_calls")
+    if isinstance(calls, list):
+        result["model_calls"] = len(calls)
+        result["contract_calls"] = sum(
+            1 for call in calls
+            if isinstance(call, dict) and str(call.get("phase") or "") == "contract"
+        )
     gate_raw = summary.get("gate")
     if isinstance(gate_raw, dict):
         reasons = gate_raw.get("reasons")
@@ -291,7 +300,7 @@ def run_one_task(
     prompt = str(task.get("prompt") or "")
     safe_id = _safe_task_dirname(task_id)
     raw_dir = Path(run_dir) / "raw" / safe_id
-    debug_dir = raw_dir / "debug"
+    debug_dir = (raw_dir / "debug").resolve()
     raw_dir.mkdir(parents=True, exist_ok=True)
     debug_dir.mkdir(parents=True, exist_ok=True)
 
@@ -388,6 +397,8 @@ def run_one_task(
             "tokens": telemetry["tokens"],
             "gate": telemetry["gate"],
             "contract_source": telemetry["contract_source"],
+            "contract_calls": telemetry["contract_calls"],
+            "model_calls": telemetry["model_calls"],
             "summary_file": telemetry["summary_file"],
             "stdout": _redact_and_truncate(stdout, api_key),
             "stderr": _redact_and_truncate(stderr, api_key),
@@ -414,6 +425,8 @@ def prediction_row(result: Dict[str, Any]) -> Dict[str, Any]:
         "hb_result_valid": result.get("hb_result_valid", False),
         "gate": result.get("gate"),
         "contract_source": result.get("contract_source"),
+        "contract_calls": result.get("contract_calls"),
+        "model_calls": result.get("model_calls"),
     }
 
 
@@ -602,7 +615,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 2
 
     runs_root = Path(args.runs_root).expanduser()
-    run_dir = _new_run_dir(runs_root)
+    run_dir = _new_run_dir(runs_root).resolve()
     started_wall = time.monotonic()
     started_at = datetime.now().astimezone().isoformat(timespec="seconds")
 
@@ -643,6 +656,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                     "tokens": None,
                     "gate": None,
                     "contract_source": None,
+                    "contract_calls": None,
+                    "model_calls": None,
                 }
                 raw_dir = run_dir / "raw" / _safe_task_dirname(task_id)
                 raw_dir.mkdir(parents=True, exist_ok=True)

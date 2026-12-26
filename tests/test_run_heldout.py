@@ -60,23 +60,27 @@ class RunHeldoutHelperTests(unittest.TestCase):
             (debug / "summary_100000_abcdef.json").write_text(
                 json.dumps({
                     "llm_calls": [
-                        {"prompt_tokens": 100, "completion_tokens": 20},
-                        {"prompt_tokens": 50, "completion_tokens": 5},
+                        {"phase": "research", "prompt_tokens": 100, "completion_tokens": 20},
+                        {"phase": "contract", "prompt_tokens": 50, "completion_tokens": 5},
                     ],
-                    "contract_source": "fallback",
+                    "contract_source": "model",
                     "gate": {"ok": True, "used_fallback": False, "submission_blocked": False, "reasons": []},
                 }),
                 encoding="utf-8",
             )
             tele = rh.read_debug_telemetry(debug)
             self.assertEqual(tele["tokens"], 175)
-            self.assertEqual(tele["contract_source"], "fallback")
+            self.assertEqual(tele["contract_source"], "model")
+            self.assertEqual(tele["model_calls"], 2)
+            self.assertEqual(tele["contract_calls"], 1)
             self.assertEqual(tele["gate"]["ok"], True)
             self.assertIsNotNone(tele["summary_file"])
 
             missing = rh.read_debug_telemetry(root / "no-debug")
             self.assertIsNone(missing["tokens"])
             self.assertIsNone(missing["contract_source"])
+            self.assertIsNone(missing["contract_calls"])
+            self.assertIsNone(missing["model_calls"])
             self.assertIsNone(missing["gate"])
 
     def test_mask_base_url_and_task_selection(self):
@@ -119,6 +123,8 @@ class RunHeldoutHelperTests(unittest.TestCase):
             self.assertIsInstance(result["rounds"], int)
             self.assertGreaterEqual(result["rounds"], 1)
             self.assertEqual(result["tokens"], 14)
+            self.assertEqual(result["contract_calls"], 0)
+            self.assertEqual(result["model_calls"], 1)
             self.assertIsInstance(result["gate"], dict)
             self.assertTrue((run_dir / "raw" / "smoke_1" / "result.json").is_file())
             row = rh.prediction_row(result)
@@ -127,6 +133,7 @@ class RunHeldoutHelperTests(unittest.TestCase):
                 {
                     "id", "category", "answer", "rounds", "tokens", "elapsed_s",
                     "exit_code", "timed_out", "hb_result_valid", "gate", "contract_source",
+                    "contract_calls", "model_calls",
                 },
             )
 

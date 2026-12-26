@@ -101,6 +101,32 @@ class ReportMetricsTests(unittest.TestCase):
         self.assertEqual(by_cat["code"]["task_successes"], 1)
         self.assertIn("### By category", rm.format_markdown(metrics))
 
+    def test_contract_calls_inferred_from_source_and_share_denominator(self):
+        raw = [
+            {"id": "a", "category": "web", "answer": "x", "truth": "x",
+             "rounds": 3, "contract_source": "model"},
+            {"id": "b", "category": "web", "answer": "y", "truth": "y",
+             "rounds": 2, "contract_source": "fallback"},
+        ]
+        records = rm.normalize_records(raw, {})
+        self.assertEqual(records[0]["contract_calls"], 1.0)
+        self.assertIsNone(records[1]["contract_calls"])
+        # Old prediction files lack model_calls: estimate rounds + contract_calls.
+        self.assertEqual(records[0]["model_calls"], 4.0)
+        self.assertEqual(records[1]["model_calls"], 2.0)
+        metrics = rm.compute_metrics(records)
+        self.assertEqual(metrics["primary"]["contract_model_calls"], 1)
+        self.assertEqual(metrics["primary"]["tasks_with_contract_model_call"], 1)
+        self.assertEqual(metrics["primary"]["contract_call_task_ratio"], 0.5)
+        self.assertAlmostEqual(metrics["primary"]["contract_call_model_share"], 1 / 6, places=4)
+
+        explicit = rm.normalize_records(
+            [{"id": "a", "category": "web", "answer": "x", "truth": "x",
+              "rounds": 5, "model_calls": 3, "contract_calls": 0, "contract_source": "model"}],
+            {},
+        )
+        self.assertEqual(explicit[0]["contract_calls"], 0.0)
+
     def test_verify_manifests_hashes_and_counts(self):
         report = rm.verify_manifests(REPO_ROOT / "evals")
         self.assertTrue(report["ok"], report)
