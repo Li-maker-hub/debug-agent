@@ -1,0 +1,19 @@
+{
+  "name": "live-web-draft",
+  "version": "0.1.0-draft",
+  "status": "draft",
+  "frozen": false,
+  "frozen_at": null,
+  "snapshot_date": "2026-12-26",
+  "split": "live_web",
+  "policy": "Draft only: owner must manually verify every source URL, evidence excerpt, and draft answer, then explicitly freeze v1 (separate answers.jsonl, frozen=true, SHA-256 hashes) before any run or score. Not included in this round's results.",
+  "counts": {
+    "web": 20
+  },
+  "total": 20,
+  "tasks_file": "tasks.jsonl",
+  "draft_answers_file": "draft_answers.md",
+  "sha256": {
+    "tasks.jsonl": "ea355b1a118ce6d620cf17e706768cf0a73683cc30975f3b0791f62c1c8d5f0c"
+  }
+}

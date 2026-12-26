@@ -15,6 +15,12 @@ Three complementary evaluation assets:
 - `ood/` — 36-task English-first distribution-shift set with shifted sites,
   multi-hop chains, distractors and prompt-injection payloads.  See
   `ood/README.md`.
+- `live_web/` — 20-task live-web retrieval **draft** (official pages,
+  multi-hop, time-sensitive; no `files`). `manifest.json` has
+  `status: draft` and `frozen: false`; it is not covered by
+  `--verify-manifests`, not run, and not scored in this round. See
+  `live_web/README.md`: the owner must manually verify every source URL,
+  evidence excerpt and answer before freezing v1.
 
 ## Commands
 
@@ -33,10 +39,12 @@ $env:BASE_URL = "<model base url>"
 $env:API_KEY = "<api key>"
 $env:HB_MODEL = "<model name>"
 python evals/run_heldout.py
+# or pass credentials/model as flags:
+python evals/run_heldout.py --base-url "<model base url>" --api-key "<api key>" --model "<model name>"
 
 # Smoke run / reuse for OOD
 python evals/run_heldout.py --only w01,w02
-python evals/run_heldout.py --tasks evals/ood/tasks.jsonl --answers evals/ood/answers.jsonl --runs-root evals/ood_runs
+python evals/run_heldout.py --tasks evals/ood/tasks.jsonl --answers evals/ood/answers.jsonl --runs-root evals/ood_runs --parallel 4
 
 # Score held-out/OOD predictions (answers are never passed to the agent)
 python scripts/report_metrics.py --input predictions.jsonl --answers evals/heldout/answers.jsonl
@@ -50,10 +58,90 @@ and `metrics.json`).  It verifies both manifests first, never opens
 `--parallel 4` and per-task timeout 200s, and delegates scoring to
 `scripts/report_metrics.py`.  `--tasks`/`--answers` switch the frozen set
 (e.g. OOD), `--only id1,id2` and `--limit N` support smoke runs.  Run artifacts
-are ignored by git and must not be committed.
+are ignored by git and must not be committed.  Passing a relative
+`--runs-root` (e.g. `evals/ood_runs`) is supported: the runner resolves the run
+and debug dirs to absolute paths before spawning each task, so telemetry is
+still written into the run directory rather than the temporary workspace.
+
+`predictions.jsonl` rows include `contract_source`, `contract_calls`
+(`llm_calls` entries with `phase=="contract"`) and `model_calls`
+(`len(llm_calls)`).  For older runs without `contract_calls`/`model_calls`,
+`scripts/report_metrics.py` infers 1 contract call when
+`contract_source=="model"` (logged on stderr), and estimates `model_calls` as
+`rounds + contract_calls` when missing.
 
 `scripts/report_metrics.py` treats timeouts and format errors as health
 indicators only; primary metrics are task success rate, field-level accuracy,
 refusal rate, false-refusal rate, average rounds and token usage.  Failures
 are classified into: 检索未召回 / 证据矛盾 / 格式错 / 门禁误杀 / 超时 / 算错 /
 契约误判 / 模型拒答.
+
+## 首考成绩
+
+### heldout-v2 first run (`evals/heldout_runs/20261226_180052`)
+
+120 tasks, model `deepseek-v4.1-flash`, local fast proxy, `--parallel 4`.
+
+| 指标 | 值 |
+|---|---:|
+| 任务成功率 | 97.5% (117/120) |
+| 字段级准确率 | 97.5% (117/120) |
+| 拒答率 | 0.8% (1) |
+| 误拒率 | 0.8% (1/120) |
+| 平均轮次 | 3.592 |
+| 平均 Token | 9734.7 (total 1,168,165) |
+| 平均耗时 | 4.969s |
+| 总耗时 (wall) | 150.656s |
+| Health | OK（timeout 0 / format_error 0 / crash 0） |
+| 失败分布 (8 类) | retrieval_miss 1、gate_false_reject 1、wrong_answer 1，其余 5 类为 0 |
+
+| category | 题数 | 成功率 | 字段级准确率 | 拒答率 | 误拒率 | 平均轮次 | 平均 Token | 平均耗时(s) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| code | 20 | 100.0% (20/20) | 100.0% | 0.0% | 0.0% | 3.700 | 10001.4 | 5.762 |
+| crypto | 20 | 95.0% (19/20) | 95.0% | 0.0% | 0.0% | 3.000 | 7805.8 | 5.346 |
+| file | 20 | 100.0% (20/20) | 100.0% | 0.0% | 0.0% | 3.700 | 9868.7 | 4.396 |
+| reasoning | 20 | 100.0% (20/20) | 100.0% | 0.0% | 0.0% | 3.800 | 9913.3 | 4.243 |
+| table | 20 | 100.0% (20/20) | 100.0% | 0.0% | 0.0% | 3.100 | 7812.6 | 3.704 |
+| web | 20 | 90.0% (18/20) | 90.0% | 5.0% | 5.0% | 4.250 | 13006.5 | 6.366 |
+
+首跑保存的 `metrics.json` 中 contract 调用字段为 0 / null（P0-2 统计 bug：预测行缺少
+`contract_calls`/`model_calls`）。用同一份 `predictions.jsonl` 在 P0-2 修复后重算：
+contract 模型调用 **55 次**、涉及 **45.8% (55/120)** 的任务、占模型调用比 **11.3%**
+（分母按 `rounds + contract_calls` 估算为 486）。
+
+### OOD first run (`evals/ood_runs/20261226_193116`)
+
+36 tasks, same model/settings; this is the **distribution-shift waterline**
+(English-first, prompt injection, distractors, mirrored sites).  OOD 的
+web 类仍为本地镜像任务，但整集分布不同于 heldout-v2。
+
+| 指标 | 值 |
+|---|---:|
+| 任务成功率 | 97.2% (35/36) |
+| 字段级准确率 | 97.2% (35/36) |
+| 拒答率 | 2.8% (1) |
+| 误拒率 | 2.8% (1/36) |
+| 平均轮次 | 3.722 |
+| 平均 Token | 10011.4 (total 360,411) |
+| 平均耗时 | 4.738s |
+| 总耗时 (wall) | 44.203s |
+| Health | OK（timeout 0 / format_error 0 / crash 0） |
+| Contract 模型调用 | 0 (0.0%) |
+| 失败分布 (8 类) | gate_false_reject 1，其余 7 类为 0 |
+
+| category | 题数 | 成功率 | 字段级准确率 | 拒答率 | 误拒率 | 平均轮次 | 平均 Token | 平均耗时(s) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| code | 6 | 100.0% (6/6) | 100.0% | 0.0% | 0.0% | 3.500 | 8718.7 | 4.237 |
+| crypto | 6 | 83.3% (5/6) | 83.3% | 16.7% | 16.7% | 3.333 | 9580.7 | 5.566 |
+| file | 6 | 100.0% (6/6) | 100.0% | 0.0% | 0.0% | 3.500 | 8867.5 | 3.768 |
+| reasoning | 6 | 100.0% (6/6) | 100.0% | 0.0% | 0.0% | 4.000 | 10671.5 | 4.924 |
+| table | 6 | 100.0% (6/6) | 100.0% | 0.0% | 0.0% | 3.833 | 10539.8 | 5.164 |
+| web | 6 | 100.0% (6/6) | 100.0% | 0.0% | 0.0% | 4.167 | 11690.3 | 4.771 |
+
+**OOD（英文/注入/干扰/镜像站）才是分布外水位**：97.2% (35/36)，而不是
+heldout-v2 的 97.5%；两者接近只说明当前模型在两类集合上都较稳，但 heldout-v2
+的 web 类已经是本地镜像，不能替代真联网能力评估（见 `live_web/` 草案）。
+
+**耗时口径提醒**：以上均为本地快代理成绩，**本地快代理 4.97s/题不可外推到线上**
+（线上单轮约 17s；P0-3 已加 60s 剩余预算安全阀，纯格式题不再触发契约模型调用，
+但线上总耗时与超时率需在线上代理实测）。
