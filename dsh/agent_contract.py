@@ -27,9 +27,79 @@ class OutputContract:
     target_unit: str = ""
     multi_field: bool = False
     explicit_concise: bool = False
+    format_shape: str = ""          # explicit shape token such as HH:MM / YYYY-MM-DD
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
+
+
+# A shape token is an explicit output template whose letters are placeholders,
+# not literal words (HH:MM, YYYY-MM-DD, M月D日, ...).
+_FORMAT_SHAPE_TOKEN = (
+    r"HH?:MM(?::SS)?"
+    r"|YYYY[-/]MM[-/]DD"
+    r"|YYYY年MM月DD日"
+    r"|MM?月DD?日"
+    r"|MM?/DD?"
+)
+_FORMAT_SHAPE_RE = re.compile(
+    rf"(?<![A-Za-z0-9])({_FORMAT_SHAPE_TOKEN})(?![A-Za-z0-9])",
+    re.I,
+)
+_SHAPE_OUTPUT_CUE_RE = re.compile(
+    r"(?:(?:只|仅|请|直接)\s*(?:输出|返回|回复|给出|填写)[^。！？!?\n]{0,40}"
+    r"|(?:only\s+)?(?:output|return|reply\s+with|respond\s+with|give)\b[^.!?\n]{0,40})"
+    rf"(?:{_FORMAT_SHAPE_TOKEN})",
+    re.I,
+)
+
+_NUMERIC_CORE = r"[+-]?(?:\d+(?:[,_]\d+)*(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?"
+_NUMERIC_FRACTION = r"[+-]?\d+(?:\.\d+)?\s*/\s*[+-]?\d+(?:\.\d+)?"
+_NUMERIC_TIME = r"(?:[01]?\d|2[0-3])\s*[:：]\s*[0-5]\d(?:\s*[:：]\s*[0-5]\d)?"
+_NUMERIC_DATE = (
+    r"(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}"
+    r"|(?:\d{4}年)?\d{1,2}月\d{1,2}日"
+    r"|\d{1,2}/\d{1,2})"
+)
+_NUMERIC_UNITS = (
+    r"%|％|‰|℃|°C|°F|°|"
+    r"km|m|cm|mm|nm|mi|ft|in|kg|g|mg|t|lb|oz|"
+    r"ms|s|min|h|hr|days?|d|"
+    r"mL|ml|L|cm2|cm3|m2|m3|"
+    r"GHz|MHz|kHz|Hz|TB|GB|MB|KB|B|Gbps|Mbps|kbps|bps|"
+    r"MW|kW|W|kWh|Wh|mV|V|mA|A|MPa|kPa|Pa|kJ|J|kcal|cal|kN|N|mol|"
+    r"px|dpi|rpm|dB|"
+    r"人民币|万元|亿元|千元|美元|万美元|港元|欧元|日元|英镑|元|"
+    r"个月|小时|分钟|毫秒|公里|千米|厘米|毫米|千克|公斤|毫克|毫升|"
+    r"年|月|周|天|日|秒|米|吨|克|升|个|次|人|名|份|项|条|件|台|辆|层|岁|度|分|点|时"
+)
+_NUMERIC_LIKE_RE = re.compile(
+    rf"(?:{_NUMERIC_CORE}|{_NUMERIC_FRACTION}|{_NUMERIC_TIME}|{_NUMERIC_DATE})"
+    rf"(?:\s*(?:{_NUMERIC_UNITS}))?"
+)
+_CURRENCY_PREFIX_RE = re.compile(rf"[¥￥$€£]\s*(?:{_NUMERIC_CORE})")
+
+
+def is_numeric_like(text: str) -> bool:
+    """True for a single numeric-like written value (not prose).
+
+    Shared by output-contract validation and contract formatting: besides plain
+    numbers this accepts thousands separators/underscores, signs, decimals,
+    percentages, fractions, clock times (ASCII or full-width colon), dates and
+    a common unit/currency suffix or prefix.  It intentionally rejects values
+    embedded in explanatory text.
+    """
+    s = str(text or "").strip()
+    if not s:
+        return False
+    if _CURRENCY_PREFIX_RE.fullmatch(s):
+        return True
+    return bool(_NUMERIC_LIKE_RE.fullmatch(s))
+
+
+def _extract_format_shape(prompt: str) -> str:
+    m = _FORMAT_SHAPE_RE.search(str(prompt or ""))
+    return m.group(1) if m else ""
 
 
 def _strip_urls_and_code(text: str) -> str:
@@ -65,6 +135,8 @@ def _sample_has_output_structure(sample: str) -> bool:
         return False
     if re.search(r"[。！？\n]", s):
         return False
+    if is_numeric_like(s):
+        return True
     return bool(re.search(
         r"[;；,，|/、]|[①②③④⑤⑥⑦⑧⑨⑩]|[Xx]{2,}|…|\.\.\.|<[^>]{1,30}>|\{[^}]{1,30}\}",
         s,
@@ -90,6 +162,7 @@ def derive_output_contract(prompt: str) -> OutputContract:
         language = "auto"
 
     numeric_source = _strip_non_instruction_segments(p)
+    format_shape = _extract_format_shape(p)
     numeric_only = bool(re.search(
         r"(?:只|仅|请)\s*(?:输出|返回|回复|给出|填写).{0,4}(?:数字|数值|整数|小数)"
         r"|(?:只|仅)(?:要|给|填)(?:数字|数值)"
@@ -111,6 +184,10 @@ def derive_output_contract(prompt: str) -> OutputContract:
         r"|(?:valid|strict)\s+json|output only json",
         p, re.I,
     ))
+    # A requested shape token (HH:MM / YYYY-MM-DD / M月D日) is a value format,
+    # not ordinary prose: make it an accepted numeric-like shape in the contract.
+    if format_shape and not json_only and _SHAPE_OUTPUT_CUE_RE.search(p):
+        numeric_only = True
     code_mode = bool(re.search(
         r"(?:编写|实现|写出|完成|修复|调试|修改|优化|补全|重构).{0,16}(?:程序|代码|函数|脚本|算法|类|模块|方法|接口)"
         r"|写(?:一个|个)?[^。\n]{0,16}(?:程序|代码|函数|脚本|算法|类|模块)"
@@ -337,6 +414,7 @@ def derive_output_contract(prompt: str) -> OutputContract:
         target_unit=target_unit,
         multi_field=multi_field,
         explicit_concise=explicit_concise,
+        format_shape=format_shape,
     )
 
 
@@ -360,12 +438,37 @@ def contract_needs_model(
         signals.append("json_format")
     if re.search(r"分别|各自|依次", instruction_text):
         signals.append("multi_field_distribution")
-    if re.search(r"格式|format|模板|template|形如|按.{0,12}样式", instruction_text, re.I):
+    # A shape token (HH:MM / YYYY-MM-DD) or a pure numeric-only single value
+    # already tells the fallback all it needs; only unresolved format prose or
+    # multi-field templates need the model.
+    format_resolved = bool(c.format_shape or (c.numeric_only and c.mode == "concise"))
+    if (
+        not format_resolved
+        and re.search(r"格式|format|模板|template|形如|按.{0,12}样式", instruction_text, re.I)
+    ):
         signals.append("format_template")
-    # A bare "只输出/仅输出" without a clear numeric-only shorthand can ask for
-    # an arbitrary textual/structured shape; let the model clarify that case.
-    if re.search(r"(?:只|仅)\s*(?:输出|给出|回复)", instruction_text) and not c.numeric_only:
-        signals.append("only_output_ambiguous")
+    # A bare "只输出/仅输出" is unambiguous for a single concise value; only
+    # treat it as ambiguous when the requested object is semantic/structured
+    # (整理/结论/分析/步骤/...) or the fallback is not already single-value concise.
+    only_output_match = re.search(
+        r"(?:只|仅)\s*(?:输出|给出|回复)\s*([^。！？!?\n]{0,80})",
+        instruction_text,
+    )
+    if only_output_match and not c.numeric_only:
+        only_object = only_output_match.group(1)
+        semantic_object = re.search(
+            r"整理|总结|结论|分析|解释|说明|步骤|过程|比较|列出|报告|方案|"
+            r"理由|原因|建议|观点|概述|摘要|评价|论证|描述",
+            only_object,
+        )
+        single_value_concise = bool(
+            c.mode == "concise"
+            and c.explicit_concise
+            and not c.multi_field
+            and not c.json_only
+        )
+        if semantic_object or not single_value_concise:
+            signals.append("only_output_ambiguous")
 
     if c.numeric_only and (c.json_only or c.multi_field):
         signals.append("mode_conflict_numeric")
@@ -446,7 +549,12 @@ def contract_instruction(contract: OutputContract) -> str:
         f"- Explanation: {'allowed' if contract.allow_explanation else 'forbidden'}.",
     ]
     if contract.numeric_only:
-        lines.append("- Output must be only the numeric value (no words/units unless explicitly requested).")
+        lines.append(
+            "- Output must be only a numeric-like value (number/percent/fraction/time/date or "
+            "value with unit; no words or explanation)."
+        )
+    if contract.format_shape:
+        lines.append(f"- Output format shape: {contract.format_shape} (preserve its separators/slots exactly).")
     if contract.json_only:
         lines.append("- Output must parse as valid JSON.")
     if contract.bare_field:
@@ -683,6 +791,7 @@ def contract_from_model_payload(payload: Dict[str, Any], prompt: str) -> OutputC
         target_unit="" if target_unit is None else str(target_unit),
         multi_field=bool(payload["multi_field"]),
         explicit_concise=base.explicit_concise if mode == "concise" else False,
+        format_shape=base.format_shape,
     )
 
 
@@ -1075,11 +1184,20 @@ def validate_answer(
             ):
                 warnings.append("multi_field_unverified")
     if contract.numeric_only and text:
-        compact = text.replace(",", "").strip()
-        if not re.fullmatch(r"[+-]?\d+(?:\.\d+)?%?", compact):
+        if not is_numeric_like(text):
             reasons.append("numeric_only_violated")
     if contract.json_only and text:
         reasons.extend(validate_json_schema(text, prompt_for_contract))
+
+    # A deterministic fallback answer for a strict format contract (numeric /
+    # JSON) can only ever be an abstention; keep one fallback marker instead of
+    # stacking placeholder/refusal/format reasons on the same text.
+    strict_fallback_block = bool(
+        fallback_abstain and (contract.numeric_only or contract.json_only) and text
+    )
+    if strict_fallback_block:
+        reasons = ["fallback_abstain"]
+        warnings = []
 
     ok = not reasons
     unique_warnings = list(dict.fromkeys(warnings))

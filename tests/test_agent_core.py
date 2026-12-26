@@ -35,6 +35,7 @@ from agent_contract import (  # noqa: E402
     derive_output_contract,
     extract_task_constraints,
     failure_statuses_are_source_only,
+    is_numeric_like,
     normalize_cjk_variants,
     split_requested_fields,
     task_requires_tool,
@@ -86,6 +87,26 @@ class OutputContractTests(unittest.TestCase):
         self.assertTrue(task_requires_tool("读取 numbers.txt 并求和"))
         self.assertTrue(task_requires_tool("2024 年诺贝尔文学奖是谁？"))
         self.assertFalse(task_requires_tool("你好"))
+
+    def test_is_numeric_like_accepts_time_date_grouping_fraction_percent(self):
+        for value in (
+            "09:45", "9:05", "09：45", "2026-01-02", "1月2日", "1/2",
+            "1,234.5", "1_000", "-12.5%", "3/4", "3.2 km", "500 元", "￥1,200",
+        ):
+            self.assertTrue(is_numeric_like(value), value)
+        for value in ("", "答案是 3", "3 apples", "09:45左右"):
+            self.assertFalse(is_numeric_like(value), value)
+
+    def test_explicit_format_shape_makes_time_and_date_valid_numeric_only(self):
+        for prompt, value in (
+            ("仅输出 HH:MM：活动开始时间。", "09:45"),
+            ("仅输出 YYYY-MM-DD：活动日期。", "2026-01-02"),
+        ):
+            c = derive_output_contract(prompt)
+            self.assertTrue(c.numeric_only, prompt)
+            self.assertIn("format_shape", c.to_dict())
+            res = validate_answer(value, c, evidence_count=1, tool_round_done=True)
+            self.assertTrue(res["ok"], (prompt, res))
 
 
 class ConservativeCleanerTests(unittest.TestCase):
@@ -361,6 +382,15 @@ class StrictSandboxTests(unittest.TestCase):
         self.assertTrue(validate_answer("3", c, evidence_count=1, tool_round_done=True)["ok"])
         self.assertFalse(validate_answer("答案是 3", c, evidence_count=1, tool_round_done=True)["ok"])
 
+    def test_numeric_only_fallback_marks_only_fallback_reason(self):
+        c = derive_output_contract("只输出数字，不要解释：1+2 等于多少？")
+        res = validate_answer(
+            "无法确定", c, evidence_count=1, tool_round_done=True,
+            fallback_abstain=True,
+        )
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["reasons"], ["fallback_abstain"])
+
     def test_json_only_enforced(self):
         c = derive_output_contract("只输出 JSON，给出结果。")
         self.assertTrue(validate_answer('{"ok": true}', c, evidence_count=1, tool_round_done=True)["ok"])
@@ -633,6 +663,36 @@ class EndToEndGateTests(unittest.TestCase):
         self.assertEqual(answer, "无法确定")
         self.assertTrue(gate["submission_blocked"])
         self.assertFalse(gate["ok"])
+        self.assertEqual(gate["reasons"], ["fallback_abstain"])
+        rejected = gate.get("rejected_candidates") or []
+        self.assertTrue(any("abc" in str(item.get("candidate")) for item in rejected), rejected)
+        self.assertTrue(any("numeric_only_violated" in (item.get("reasons") or []) for item in rejected))
+
+    def test_time_shape_numeric_only_answer_passes_gate(self):
+        prompt = "仅输出 HH:MM：活动开始时间。"
+        answer, _outputs, _trace, gate = self._run_with_replies(prompt, ["09:45"])
+        self.assertEqual(answer, "09:45")
+        self.assertTrue(gate["ok"], gate)
+        self.assertEqual(gate["reasons"], [])
+
+    def test_rejected_numeric_candidate_kept_in_gate_report(self):
+        prompt = "仅输出 HH:MM：活动开始时间。"
+        answer, _outputs, _trace, gate = self._run_with_replies(
+            prompt,
+            ["09:45左右", "无法确定", "无法确定"],
+        )
+        self.assertEqual(answer, "无法确定")
+        self.assertFalse(gate["ok"])
+        self.assertEqual(gate["reasons"], ["fallback_abstain"])
+        rejected = gate.get("rejected_candidates") or []
+        self.assertTrue(
+            any(
+                item.get("candidate") == "09:45左右"
+                and "numeric_only_violated" in (item.get("reasons") or [])
+                for item in rejected
+            ),
+            rejected,
+        )
 
     def test_empty_finalizer_with_reasoning_retries_compact_with_large_budget(self):
         prompt = "回答 1+1 的结果。只输出 JSON，不要解释。"

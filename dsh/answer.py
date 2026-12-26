@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
-from .agent_contract import OutputContract, derive_output_contract
+from .agent_contract import OutputContract, derive_output_contract, is_numeric_like
 
 from .config import log
 from .textutil import _extract_urls_from_text, _url_seen_key
@@ -191,10 +191,11 @@ def extract_research_computed_candidate(
             if not raw or raw.startswith(ignored):
                 continue
             if contract.numeric_only:
-                compact = raw.replace(",", "").strip().rstrip("%")
-                if not re.fullmatch(r"[+-]?\d+(?:\.\d+)?", compact):
-                    tail_match = re.search(r"(?:^|=|:|：|\s)([+-]?\d+(?:\.\d+)?)\s*$", raw)
-                    if not tail_match:
+                if is_numeric_like(raw):
+                    pass
+                else:
+                    tail_match = re.search(r"(?:^|=|:|：|\s)(\S+)\s*$", raw)
+                    if not tail_match or not is_numeric_like(tail_match.group(1)):
                         continue
                     raw = tail_match.group(1)
             cand = clean_final_answer(raw, prompt, contract)

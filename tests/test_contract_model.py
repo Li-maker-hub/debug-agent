@@ -39,6 +39,18 @@ class ModelContractParsingTests(unittest.TestCase):
         self.assertFalse(contract.numeric_only)
         self.assertEqual(contract.target_unit, "kg")
 
+    def test_model_payload_preserves_prompt_format_shape(self):
+        prompt = "仅输出 HH:MM：活动开始时间。"
+        raw = json.dumps({
+            "mode": "concise", "numeric_only": True,
+            "multi_field": False, "target_unit": None,
+        })
+        contract, errors = parse_model_contract_response(raw, prompt)
+        self.assertEqual(errors, [])
+        self.assertIsNotNone(contract)
+        assert contract is not None
+        self.assertEqual(contract.format_shape, "HH:MM")
+
     def test_invalid_json_and_enum_are_rejected(self):
         self.assertIsNone(parse_model_contract_response("not json", "q")[0])
         self.assertIn(
@@ -67,11 +79,16 @@ class ModelContractParsingTests(unittest.TestCase):
 
 class ContractConfidenceTests(unittest.TestCase):
     def test_simple_numeric_task_uses_fallback_without_contract_call(self):
-        prompt = "计算 1 到 100 的和。只输出数字。"
-        contract = derive_output_contract(prompt)
-        needs_model, signals = contract_needs_model(prompt, contract)
-        self.assertFalse(needs_model)
-        self.assertEqual(signals, [])
+        for prompt in (
+            "计算 1 到 100 的和。只输出数字。",
+            "只输出整数：活动参加人数。",
+            "仅输出 HH:MM：活动开始时间。",
+            "仅输出 YYYY-MM-DD：活动日期。",
+        ):
+            contract = derive_output_contract(prompt)
+            needs_model, signals = contract_needs_model(prompt, contract)
+            self.assertFalse(needs_model, prompt)
+            self.assertEqual(signals, [], prompt)
 
     def test_ambiguous_format_signals_trigger_contract_call(self):
         for prompt in (
@@ -172,6 +189,30 @@ class ModelContractFlowTests(unittest.TestCase):
         phases = [c.get("phase") for c in summary["llm_calls"]]
         self.assertNotIn("contract", phases)
         self.assertIn("research", phases)
+
+    def test_budget_guard_skips_contract_model_turn(self):
+        prompt = "请写一份分析报告，并按照要求的格式输出。"
+        calls = []
+
+        def fake_call(base_url, key, model, messages, **kwargs):
+            calls.append(messages)
+            if len(calls) == 1:
+                return {"content": "42", "tool_calls": []}
+            return {
+                "content": json.dumps({
+                    "answer": "42", "evidence_ids": [], "unsupported_fields": [],
+                }),
+                "tool_calls": [],
+            }
+
+        with mock.patch.object(dsh_settings, "hard_deadline_seconds", 40):
+            answer, gate, summary = self._run(prompt, fake_call)
+        self.assertEqual(answer, "42")
+        self.assertTrue(gate["ok"], gate)
+        self.assertNotEqual(calls[0][0]["content"], CONTRACT_PROMPT)
+        self.assertEqual(summary["contract_source"], "fallback")
+        self.assertEqual(summary["contract_skipped"], "budget")
+        self.assertNotIn("contract", [c.get("phase") for c in summary["llm_calls"]])
 
     def test_simple_task_skips_contract_model_turn(self):
         prompt = "请直接回答：1+2 的结果，只输出数字。"

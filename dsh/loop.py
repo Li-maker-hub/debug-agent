@@ -18,6 +18,7 @@ from .agent_contract import (
     contract_needs_model,
     derive_output_contract,
     evidence_supports_uncertainty,
+    is_numeric_like,
     parse_finalizer_output,
     parse_model_contract_response,
     task_requires_tool,
@@ -325,6 +326,7 @@ def _new_gate_report() -> Dict[str, Any]:
         "relevant_evidence_count": 0,
         "submission_blocked": False,
         "candidate_conflicts": [],
+        "rejected_candidates": [],
     }
 
 
@@ -377,6 +379,7 @@ class RunState:
     finalizer_payload: Dict[str, Any] = field(default_factory=dict)
     contract_source: str = "fallback"
     contract_resolved: bool = False
+    contract_skipped: str = ""
     pending_first_msg: Optional[Dict[str, Any]] = None
     pending_first_meta: Dict[str, Any] = field(default_factory=dict)
     pending_first_error: Optional[Exception] = None
@@ -418,6 +421,7 @@ class AgentLoop:
         st.contract = derive_output_contract(st.prompt)
         st.contract_source = "fallback"
         st.contract_resolved = False
+        st.contract_skipped = ""
         st.memory = WorkingMemory(st.prompt, st.contract)
         # 原 crypto_cipher/skill.json 的必须工具轮标记因自动路由移除而恒 False；密码类关键词已由 task_requires_tool 覆盖
         st.needs_tool_round = bool(task_requires_tool(st.prompt) or _has_visual_attachment(st.prompt))
@@ -465,6 +469,14 @@ class AgentLoop:
             log("output_contract_source=fallback reason=high_confidence")
             return
         now = time.time()
+        if st.hard_deadline - now < 60.0:
+            st.contract_source = "fallback"
+            st.contract_skipped = "budget"
+            log(
+                "output_contract_source=fallback reason=budget "
+                f"contract_skipped=budget remaining={st.hard_deadline - now:.1f}s signals={signals}"
+            )
+            return
         remaining = max(1.0, min(
             10.0,
             (st.soft_deadline + 12.0) - now,
@@ -1035,10 +1047,8 @@ class AgentLoop:
             if st.needs_tool_round and not st.tool_round_done and not fallback_abstain:
                 reasons.append("no_verified_tool_round")
             contract = st.contract
-            if contract.numeric_only and candidate:
-                compact = str(candidate).replace(",", "").strip()
-                if not re.fullmatch(r"[+-]?\d+(?:\.\d+)?%?", compact):
-                    reasons.append("numeric_only_violated")
+            if contract.numeric_only and candidate and not is_numeric_like(candidate):
+                reasons.append("numeric_only_violated")
             if contract.json_only and candidate:
                 reasons.extend(validate_json_schema(candidate, st.prompt))
             reasons = list(dict.fromkeys(reasons))
@@ -1076,6 +1086,10 @@ class AgentLoop:
             gate_res["structured_finalizer"] = False
             gate_res["evidence_ids"] = []
             gate_res["unsupported_fields"] = []
+        if fallback_abstain and (st.contract.numeric_only or st.contract.json_only) and candidate:
+            gate_res["ok"] = False
+            gate_res["reasons"] = ["fallback_abstain"]
+            gate_res["warnings"] = []
         warnings = list(gate_res.get("warnings") or [])
         extra_reasons: List[str] = []
         notes: List[str] = []
@@ -1104,6 +1118,24 @@ class AgentLoop:
             log(f"extra gate checks failed reasons={extra_reasons} notes={notes}")
         return gate_res
 
+    def _record_rejected_candidate(
+        self, candidate: str, reasons: Sequence[str], source: str,
+    ) -> None:
+        """Keep the original rejected candidate text and reasons for diagnostics."""
+        st = self.state
+        text = str(candidate or "").strip()
+        if not text:
+            return
+        normalized_reasons = [str(r) for r in dict.fromkeys(reasons or []) if r]
+        entry = {
+            "candidate": text[:500],
+            "reasons": normalized_reasons,
+            "source": str(source or "unknown"),
+        }
+        rejected = st.gate_report.setdefault("rejected_candidates", [])
+        if entry not in rejected and len(rejected) < 20:
+            rejected.append(entry)
+
     def _try_direct_candidate(self, direct_candidate: str) -> None:
         st = self.state
         st.direct_reasons = []
@@ -1119,6 +1151,7 @@ class AgentLoop:
                 log(f"direct answer soft warnings={direct_gate.get('warnings')}")
             return
         st.direct_reasons = list(direct_gate.get("reasons") or [])
+        self._record_rejected_candidate(direct_candidate, st.direct_reasons, "direct_candidate")
         st.memory.add_excluded(direct_candidate[:120])
         st.memory.add_candidate(direct_candidate[:100], "rejected", ",".join(st.direct_reasons)[:80])
         log(f"direct answer rejected reasons={st.direct_reasons}")
@@ -1350,6 +1383,9 @@ class AgentLoop:
                     st.finalization_stats["finalizer_override"] = True
                     log("finalizer_override used tool-backed candidate after empty finalizer")
                 else:
+                    self._record_rejected_candidate(
+                        computed_candidate, cand_gate.get("reasons") or [], "computed_candidate",
+                    )
                     log(f"finalizer tool-backed candidate rejected: {cand_gate.get('reasons')}")
             elif computed_candidate and st.answer and computed_candidate != st.answer:
                 # Record a conflict for the gate diagnostics; never silently
@@ -1373,6 +1409,10 @@ class AgentLoop:
                     st.finalizer_payload = {}
                     st.finalization_stats["finalizer_override"] = True
                     log("finalizer_override used tool-backed candidate without finalizer")
+                else:
+                    self._record_rejected_candidate(
+                        computed_candidate, cand_gate.get("reasons") or [], "computed_candidate",
+                    )
         if not st.answer:
             st.answer = clean_final_answer(st.last_content or "", st.prompt, st.contract)
             st.finalizer_payload = {}
@@ -1584,9 +1624,15 @@ class AgentLoop:
                     # Never let a retry overwrite an already computed
                     # concrete value with an abstention.
                     preserved_concrete = st.answer
+                    self._record_rejected_candidate(
+                        retry_answer, ["abstention_would_replace_concrete"], "gate_retry",
+                    )
                     log("final gate retry rejected: would replace concrete answer with abstention")
                 elif is_abstain_answer(retry_answer) and previous_concrete:
                     preserved_concrete = st.answer
+                    self._record_rejected_candidate(
+                        retry_answer, ["abstention_would_replace_concrete"], "gate_retry",
+                    )
                     log("final gate retry rejected: would replace concrete answer with abstention")
                 elif retry_gate.get("ok"):
                     st.answer = retry_answer
@@ -1595,6 +1641,9 @@ class AgentLoop:
                     st.finalization_stats["gate_retry_accepted"] = True
                     log("final gate retry accepted")
                 else:
+                    self._record_rejected_candidate(
+                        retry_answer, retry_gate.get("reasons") or [], "gate_retry",
+                    )
                     log(f"final gate retry rejected reasons={retry_gate.get('reasons')}")
         except Exception as exc:
             log(f"final gate retry failed: {sanitize_error(str(exc), self.key)}")
@@ -1617,6 +1666,9 @@ class AgentLoop:
                     st.finalization_stats["coverage_downgrade"] = True
                     log(f"coverage_downgrade answer={incomplete_answer!r} issue={cov_issue_now!r}")
                 else:
+                    self._record_rejected_candidate(
+                        incomplete_answer, cov_gate.get("reasons") or [], "coverage_fallback",
+                    )
                     log(f"coverage_downgrade gate rejected reasons={cov_gate.get('reasons')}")
         if not final_gate.get("ok"):
             alt = clean_final_answer(st.last_content or "", st.prompt, st.contract).strip()
@@ -1629,6 +1681,10 @@ class AgentLoop:
                     st.finalizer_payload = {}
                     final_gate = alt_gate
                     log("final gate fallback used last content")
+                else:
+                    self._record_rejected_candidate(
+                        alt, alt_gate.get("reasons") or [], "last_content_fallback",
+                    )
         if not final_gate.get("ok") and preserved_concrete:
             log(
                 f"final fallback kept concrete answer instead of abstention: "
@@ -1653,6 +1709,9 @@ class AgentLoop:
             final_gate["used_fallback"] = True
             if not fallback_gate.get("ok"):
                 final_gate["submission_blocked"] = True
+                self._record_rejected_candidate(
+                    fallback, fallback_gate.get("reasons") or [], "fallback",
+                )
                 log(f"submission_blocked reasons={fallback_gate.get('reasons')}")
         return final_gate
 
@@ -1699,6 +1758,7 @@ class AgentLoop:
             "evidence_ids": list(final_gate.get("evidence_ids") or []),
             "unsupported_fields": list(final_gate.get("unsupported_fields") or []),
             "candidate_conflicts": list(st.gate_report.get("candidate_conflicts") or []),
+            "rejected_candidates": list(st.gate_report.get("rejected_candidates") or []),
         }
         st.gate_report = gate_report
         st.memory.add_candidate(
@@ -1722,6 +1782,7 @@ class AgentLoop:
             log(f"final gate soft warnings={final_gate.get('warnings')}")
         if not final_gate.get("ok"):
             reasons = list(final_gate.get("reasons") or [])
+            self._record_rejected_candidate(st.answer, reasons, "finalizer")
             retryable = {
                 "refusal_or_no_answer", "placeholder_not_answer",
                 "process_text_not_final", "multi_field_incomplete",
@@ -1785,6 +1846,7 @@ class AgentLoop:
             (dbg / f"summary_{stamp}.json").write_text(json.dumps({
                 "prompt": st.prompt, "answer": st.answer, "contract": st.contract.to_dict(),
                 "contract_source": st.contract_source,
+                "contract_skipped": st.contract_skipped,
                 "task_score": st.task_score, "evidence_count": st.memory.evidence_count(),
                 "relevant_evidence_count": st.gate_report.get("relevant_evidence_count"),
                 "evidence_report": st.memory.evidence_report(),
