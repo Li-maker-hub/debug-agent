@@ -5,3 +5,4 @@ __pycache__/
 downloads/
 agent_trace.jsonl
 decision_trace.jsonl
+evals/report.json

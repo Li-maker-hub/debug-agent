@@ -1,0 +1,38 @@
+{
+  "id": "read_file_format",
+  "prompt": "读取工作区里的 note.txt，把文件里的编号按“CODE-编号”的格式输出，只输出该编号。",
+  "files": {
+    "note.txt": "项目记录\n编号：CODE-2048\n负责人：林\n"
+  },
+  "responses": [
+    {
+      "content": "",
+      "tool_calls": [
+        {
+          "id": "call_read_1",
+          "type": "function",
+          "function": {
+            "name": "read_file",
+            "arguments": "{\"path\": \"note.txt\"}"
+          }
+        }
+      ],
+      "usage": {
+        "prompt_tokens": 95,
+        "completion_tokens": 18,
+        "total_tokens": 113
+      }
+    },
+    {
+      "content": "CODE-2048",
+      "usage": {
+        "prompt_tokens": 130,
+        "completion_tokens": 4,
+        "total_tokens": 134
+      }
+    }
+  ],
+  "expect": {
+    "answer": "CODE-2048"
+  }
+}

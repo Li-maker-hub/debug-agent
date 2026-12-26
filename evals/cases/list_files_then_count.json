@@ -1,0 +1,56 @@
+{
+  "id": "list_files_then_count",
+  "prompt": "先用 list_files 查看工作区 data 目录，再用 run_python 统计其中 alpha.txt 里 OK 出现的次数，只输出整数。",
+  "files": {
+    "data/alpha.txt": "OK alpha\nSKIP beta\nOK gamma\nOK delta\n"
+  },
+  "responses": [
+    {
+      "content": "",
+      "tool_calls": [
+        {
+          "id": "call_list_1",
+          "type": "function",
+          "function": {
+            "name": "list_files",
+            "arguments": "{\"path\": \"data\"}"
+          }
+        }
+      ],
+      "usage": {
+        "prompt_tokens": 105,
+        "completion_tokens": 20,
+        "total_tokens": 125
+      }
+    },
+    {
+      "content": "",
+      "tool_calls": [
+        {
+          "id": "call_count_1",
+          "type": "function",
+          "function": {
+            "name": "run_python",
+            "arguments": "{\"code\": \"text = open('data/alpha.txt', encoding='utf-8').read()\\nprint('COUNT=' + str(text.count('OK')))\\n\"}"
+          }
+        }
+      ],
+      "usage": {
+        "prompt_tokens": 150,
+        "completion_tokens": 35,
+        "total_tokens": 185
+      }
+    },
+    {
+      "content": "3",
+      "usage": {
+        "prompt_tokens": 190,
+        "completion_tokens": 2,
+        "total_tokens": 192
+      }
+    }
+  ],
+  "expect": {
+    "answer": "3"
+  }
+}

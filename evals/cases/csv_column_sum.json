@@ -1,0 +1,38 @@
+{
+  "id": "csv_column_sum",
+  "prompt": "工作区里的 sales.csv 记录了若干条明细，请用 run_python 计算 amount 列的总和，只输出最终数字。",
+  "files": {
+    "sales.csv": "item,amount\nA,35\nB,50\nC,35\n"
+  },
+  "responses": [
+    {
+      "content": "",
+      "tool_calls": [
+        {
+          "id": "call_csv_1",
+          "type": "function",
+          "function": {
+            "name": "run_python",
+            "arguments": "{\"code\": \"import csv\\nwith open('sales.csv', encoding='utf-8') as fh:\\n    rows = list(csv.DictReader(fh))\\nprint('TOTAL=' + str(sum(int(row['amount']) for row in rows)))\\n\"}"
+          }
+        }
+      ],
+      "usage": {
+        "prompt_tokens": 120,
+        "completion_tokens": 32,
+        "total_tokens": 152
+      }
+    },
+    {
+      "content": "120",
+      "usage": {
+        "prompt_tokens": 160,
+        "completion_tokens": 2,
+        "total_tokens": 162
+      }
+    }
+  ],
+  "expect": {
+    "answer": "120"
+  }
+}
