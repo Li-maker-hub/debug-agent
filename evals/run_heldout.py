@@ -196,16 +196,31 @@ def read_debug_telemetry(debug_dir: Path) -> Dict[str, Any]:
         "contract_calls": None,
         "model_calls": None,
         "gate": None,
+        "model_unavailable": False,
+        "submission_blocked": False,
         "summary_file": str(summary_path) if summary_path else None,
+        "summary_loaded": False,
+        "summary_warning": None,
     }
     if summary_path is None:
+        result["summary_warning"] = (
+            "debug summary missing; falling back to hb_result error field"
+        )
         return result
     try:
         summary = json.loads(summary_path.read_text(encoding="utf-8", errors="replace"))
-    except Exception:
+    except Exception as exc:
+        result["summary_warning"] = (
+            f"debug summary unreadable ({type(exc).__name__}); "
+            "falling back to hb_result error field"
+        )
         return result
     if not isinstance(summary, dict):
+        result["summary_warning"] = (
+            "debug summary is not a JSON object; falling back to hb_result error field"
+        )
         return result
+    result["summary_loaded"] = True
     result["tokens"] = _synthetic_tokens(summary)
     source = summary.get("contract_source")
     result["contract_source"] = str(source) if isinstance(source, str) and source else None
@@ -219,13 +234,72 @@ def read_debug_telemetry(debug_dir: Path) -> Dict[str, Any]:
     gate_raw = summary.get("gate")
     if isinstance(gate_raw, dict):
         reasons = gate_raw.get("reasons")
+        reason_list = [str(x) for x in reasons] if isinstance(reasons, list) else []
+        llm_summary = summary.get("llm_summary")
+        llm_model_unavailable = (
+            bool(llm_summary.get("model_unavailable"))
+            if isinstance(llm_summary, dict) else False
+        )
+        model_unavailable_raw = gate_raw.get("model_unavailable")
+        model_unavailable = (
+            bool(model_unavailable_raw)
+            if isinstance(model_unavailable_raw, bool)
+            else (llm_model_unavailable or "model_unavailable" in reason_list)
+        )
+        submission_blocked = bool(gate_raw.get("submission_blocked"))
+        result["model_unavailable"] = model_unavailable
+        result["submission_blocked"] = submission_blocked
         result["gate"] = {
             "ok": gate_raw.get("ok"),
             "used_fallback": gate_raw.get("used_fallback"),
-            "submission_blocked": gate_raw.get("submission_blocked"),
-            "reasons": [str(x) for x in reasons] if isinstance(reasons, list) else [],
+            "submission_blocked": submission_blocked,
+            "model_unavailable": model_unavailable,
+            "reasons": reason_list,
         }
     return result
+
+
+def resolve_runner_status(
+    telemetry: Dict[str, Any],
+    existing_error: Any = None,
+) -> Tuple[Any, bool, bool, Optional[str]]:
+    """Recover error/model_unavailable/submission_blocked from telemetry.
+
+    ``<hb_result>`` only carries answer/outputs/trace, so the legacy
+    ``error`` field is absent.  The debug summary gate is authoritative when
+    present; when the summary is missing, keep any legacy error and attach a
+    warning so callers can surface the fallback.
+    """
+    gate = telemetry.get("gate") if isinstance(telemetry.get("gate"), dict) else None
+    loaded = bool(telemetry.get("summary_loaded"))
+    warning = telemetry.get("summary_warning")
+    if warning is not None:
+        warning = str(warning)
+    model_unavailable = bool(telemetry.get("model_unavailable"))
+    submission_blocked = bool(telemetry.get("submission_blocked"))
+    error = existing_error
+    if isinstance(error, dict):
+        etype = str(error.get("type") or "")
+        if etype == "model_unavailable":
+            model_unavailable = True
+            submission_blocked = True
+        elif etype == "submission_gate_failed":
+            submission_blocked = True
+    if loaded and gate is not None and error is None:
+        reasons = list(gate.get("reasons") or [])
+        if model_unavailable:
+            error = {
+                "type": "model_unavailable",
+                "message": "model service timeout or failure; no model response succeeded",
+                "reasons": reasons,
+            }
+            submission_blocked = True
+        elif submission_blocked or gate.get("ok") is False:
+            error = {
+                "type": "submission_gate_failed",
+                "reasons": reasons,
+            }
+    return error, model_unavailable, submission_blocked, warning
 
 
 # ---------------------------------------------------------------------------
@@ -366,6 +440,8 @@ def run_one_task(
             if data is not None:
                 answer = str(data.get("answer") or "").strip()
                 trace_value = data.get("trace")
+                # Legacy protocol field: kept as a fallback when a summary is
+                # missing, but the three-field protocol no longer emits it.
                 if data.get("error") is not None:
                     error = data.get("error")
             elif not timed_out:
@@ -381,6 +457,13 @@ def run_one_task(
                 trace_path = candidate
         rounds = count_assistant_rounds(trace_path)
         telemetry = read_debug_telemetry(debug_dir)
+        error, model_unavailable, submission_blocked, status_warning = resolve_runner_status(
+            telemetry, error
+        )
+        warnings: List[str] = []
+        if status_warning:
+            warnings.append(status_warning)
+            print(f"[runner][WARN] {task_id}: {status_warning}", file=sys.stderr, flush=True)
 
         result: Dict[str, Any] = {
             "id": task_id,
@@ -389,6 +472,9 @@ def run_one_task(
             "answer": answer,
             "trace": trace_value,
             "error": error,
+            "model_unavailable": model_unavailable,
+            "submission_blocked": submission_blocked,
+            "warnings": warnings,
             "exit_code": exit_code,
             "elapsed_s": elapsed_s,
             "timed_out": timed_out,
@@ -417,6 +503,9 @@ def prediction_row(result: Dict[str, Any]) -> Dict[str, Any]:
         "id": result.get("id"),
         "category": result.get("category"),
         "answer": result.get("answer", ""),
+        "error": result.get("error"),
+        "model_unavailable": bool(result.get("model_unavailable")),
+        "submission_blocked": bool(result.get("submission_blocked")),
         "rounds": result.get("rounds"),
         "tokens": result.get("tokens"),
         "elapsed_s": result.get("elapsed_s"),
@@ -552,6 +641,144 @@ def _new_run_dir(runs_root: Path) -> Path:
     return candidate
 
 
+def _is_model_unavailable_result(result: Dict[str, Any]) -> bool:
+    if result.get("model_unavailable"):
+        return True
+    error = result.get("error")
+    return isinstance(error, dict) and error.get("type") == "model_unavailable"
+
+
+def _execute_single_run(
+    args: argparse.Namespace,
+    *,
+    base_url: str,
+    api_key: str,
+    model: str,
+    tasks: List[Dict[str, Any]],
+    answers_path: Path,
+    runs_root: Path,
+    repeat_index: int,
+    repeat_total: int,
+) -> Tuple[int, Path]:
+    run_dir = _new_run_dir(runs_root).resolve()
+    started_wall = time.monotonic()
+    started_at = datetime.now().astimezone().isoformat(timespec="seconds")
+
+    results_by_id: Dict[str, Dict[str, Any]] = {}
+    done = 0
+    total = len(tasks)
+    with ThreadPoolExecutor(max_workers=args.parallel) as pool:
+        future_map = {
+            pool.submit(
+                run_one_task,
+                task,
+                base_url=base_url,
+                api_key=api_key,
+                model=model,
+                run_dir=run_dir,
+                timeout_s=args.timeout,
+            ): str(task.get("id"))
+            for task in tasks
+        }
+        for future in as_completed(future_map):
+            task_id = future_map[future]
+            try:
+                result = future.result()
+            except Exception as exc:
+                result = {
+                    "id": task_id,
+                    "category": next(
+                        (str(t.get("category") or "unknown") for t in tasks if str(t.get("id")) == task_id),
+                        "unknown",
+                    ),
+                    "answer": "",
+                    "error": {"type": "runner_error", "message": f"{type(exc).__name__}: {exc}"},
+                    "model_unavailable": False,
+                    "submission_blocked": False,
+                    "warnings": [],
+                    "exit_code": None,
+                    "elapsed_s": None,
+                    "timed_out": False,
+                    "hb_result_valid": False,
+                    "rounds": None,
+                    "tokens": None,
+                    "gate": None,
+                    "contract_source": None,
+                    "contract_calls": None,
+                    "model_calls": None,
+                }
+                raw_dir = run_dir / "raw" / _safe_task_dirname(task_id)
+                raw_dir.mkdir(parents=True, exist_ok=True)
+                (raw_dir / "result.json").write_text(
+                    json.dumps(result, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+            results_by_id[task_id] = result
+            done += 1
+            _print_progress(done, total, result)
+
+    ordered_results = [results_by_id[str(task.get("id"))] for task in tasks]
+    predictions_path = run_dir / "predictions.jsonl"
+    with predictions_path.open("w", encoding="utf-8", newline="\n") as fh:
+        for result in ordered_results:
+            fh.write(json.dumps(prediction_row(result), ensure_ascii=False) + "\n")
+
+    wall_s = round(time.monotonic() - started_wall, 3)
+    finished_at = datetime.now().astimezone().isoformat(timespec="seconds")
+    run_meta = {
+        "model": model,
+        "baseurl": mask_base_url(base_url),
+        "parallel": args.parallel,
+        "started_at": started_at,
+        "finished_at": finished_at,
+        "repeat_index": repeat_index,
+        "repeat_total": repeat_total,
+        "total": total,
+        "wall_time_s": wall_s,
+        "timeout_s": args.timeout,
+        "tasks_file": _display_path(Path(args.tasks)),
+        "answers_file": _display_path(answers_path),
+    }
+    (run_dir / "run_meta.json").write_text(
+        json.dumps(run_meta, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    timeouts = sum(1 for r in ordered_results if r.get("timed_out"))
+    invalid = sum(1 for r in ordered_results if not r.get("hb_result_valid"))
+    model_unavailable = sum(1 for r in ordered_results if _is_model_unavailable_result(r))
+    if model_unavailable or (total and timeouts / total >= 0.2):
+        print(
+            f"[WARNING] API/timeout anomaly detected: model_unavailable={model_unavailable}, "
+            f"timeouts={timeouts}/{total}, invalid_hb_result={invalid}/{total}",
+            flush=True,
+        )
+
+    score_rc, score_output = score_run(run_dir, answers_path)
+    if score_output:
+        print(score_output, flush=True)
+    if score_rc != 0:
+        print(
+            f"report_metrics failed with exit code {score_rc}; raw results remain under {run_dir}",
+            file=sys.stderr,
+        )
+        return score_rc, run_dir
+
+    metrics_path = run_dir / "metrics.json"
+    try:
+        metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        print(f"failed to read {metrics_path}: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2, run_dir
+    print_aggregate_summary(metrics)
+    print(
+        f"\n## Elapsed\nwall_time_s={wall_s} total_tasks={total} "
+        f"avg_task_elapsed_s={(metrics.get('primary') or {}).get('avg_elapsed_s')}"
+    )
+    print(f"\nrun_dir: {run_dir}")
+    return 0, run_dir
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Run the real agent on a frozen eval set and score via report_metrics.py."
@@ -561,6 +788,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--runs-root", default=str(DEFAULT_RUNS_ROOT), help="Directory for timestamped run dirs.")
     parser.add_argument("--parallel", type=int, default=4, help="Concurrent task workers (default: 4).")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S, help="Per-task timeout seconds (default: 200).")
+    parser.add_argument("--repeat", type=int, default=1, help="Run the selected set N times, each in a new timestamped run dir (default: 1).")
     parser.add_argument("--only", default="", help="Comma-separated task ids for a smoke run.")
     parser.add_argument("--limit", type=int, default=None, help="Run only the first N selected tasks.")
     parser.add_argument("--base-url", "--baseurl", dest="base_url", default="", help="Model base URL (or env BASE_URL).")
@@ -574,6 +802,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
     if args.parallel < 1:
         print("--parallel must be >= 1", file=sys.stderr)
+        return 2
+    if args.repeat < 1:
+        print("--repeat must be >= 1", file=sys.stderr)
         return 2
 
     base_url = (args.base_url or os.environ.get("BASE_URL") or "").strip()
@@ -614,122 +845,25 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("no tasks selected", file=sys.stderr)
         return 2
 
-    runs_root = Path(args.runs_root).expanduser()
-    run_dir = _new_run_dir(runs_root).resolve()
-    started_wall = time.monotonic()
-    started_at = datetime.now().astimezone().isoformat(timespec="seconds")
-
-    results_by_id: Dict[str, Dict[str, Any]] = {}
-    done = 0
-    total = len(tasks)
-    with ThreadPoolExecutor(max_workers=args.parallel) as pool:
-        future_map = {
-            pool.submit(
-                run_one_task,
-                task,
-                base_url=base_url,
-                api_key=api_key,
-                model=model,
-                run_dir=run_dir,
-                timeout_s=args.timeout,
-            ): str(task.get("id"))
-            for task in tasks
-        }
-        for future in as_completed(future_map):
-            task_id = future_map[future]
-            try:
-                result = future.result()
-            except Exception as exc:
-                result = {
-                    "id": task_id,
-                    "category": next(
-                        (str(t.get("category") or "unknown") for t in tasks if str(t.get("id")) == task_id),
-                        "unknown",
-                    ),
-                    "answer": "",
-                    "error": {"type": "runner_error", "message": f"{type(exc).__name__}: {exc}"},
-                    "exit_code": None,
-                    "elapsed_s": None,
-                    "timed_out": False,
-                    "hb_result_valid": False,
-                    "rounds": None,
-                    "tokens": None,
-                    "gate": None,
-                    "contract_source": None,
-                    "contract_calls": None,
-                    "model_calls": None,
-                }
-                raw_dir = run_dir / "raw" / _safe_task_dirname(task_id)
-                raw_dir.mkdir(parents=True, exist_ok=True)
-                (raw_dir / "result.json").write_text(
-                    json.dumps(result, ensure_ascii=False, indent=2) + "\n",
-                    encoding="utf-8",
-                )
-            results_by_id[task_id] = result
-            done += 1
-            _print_progress(done, total, result)
-
-    ordered_results = [results_by_id[str(task.get("id"))] for task in tasks]
-    predictions_path = run_dir / "predictions.jsonl"
-    with predictions_path.open("w", encoding="utf-8", newline="\n") as fh:
-        for result in ordered_results:
-            fh.write(json.dumps(prediction_row(result), ensure_ascii=False) + "\n")
-
-    wall_s = round(time.monotonic() - started_wall, 3)
-    finished_at = datetime.now().astimezone().isoformat(timespec="seconds")
-    run_meta = {
-        "model": model,
-        "baseurl": mask_base_url(base_url),
-        "parallel": args.parallel,
-        "started_at": started_at,
-        "finished_at": finished_at,
-        "total": total,
-        "wall_time_s": wall_s,
-        "timeout_s": args.timeout,
-        "tasks_file": _display_path(tasks_path),
-        "answers_file": _display_path(answers_path),
-    }
-    (run_dir / "run_meta.json").write_text(
-        json.dumps(run_meta, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-
-    timeouts = sum(1 for r in ordered_results if r.get("timed_out"))
-    invalid = sum(1 for r in ordered_results if not r.get("hb_result_valid"))
-    model_unavailable = sum(
-        1 for r in ordered_results
-        if isinstance(r.get("error"), dict) and r["error"].get("type") == "model_unavailable"
-    )
-    if model_unavailable or (total and timeouts / total >= 0.2):
-        print(
-            f"[WARNING] API/timeout anomaly detected: model_unavailable={model_unavailable}, "
-            f"timeouts={timeouts}/{total}, invalid_hb_result={invalid}/{total}",
-            flush=True,
+    runs_root = Path(args.runs_root).expanduser().resolve()
+    overall_rc = 0
+    for repeat_index in range(1, args.repeat + 1):
+        if args.repeat > 1:
+            print(f"[repeat {repeat_index}/{args.repeat}]", flush=True)
+        rc, _run_dir = _execute_single_run(
+            args,
+            base_url=base_url,
+            api_key=api_key,
+            model=model,
+            tasks=tasks,
+            answers_path=answers_path,
+            runs_root=runs_root,
+            repeat_index=repeat_index,
+            repeat_total=args.repeat,
         )
-
-    score_rc, score_output = score_run(run_dir, answers_path)
-    if score_output:
-        print(score_output, flush=True)
-    if score_rc != 0:
-        print(
-            f"report_metrics failed with exit code {score_rc}; raw results remain under {run_dir}",
-            file=sys.stderr,
-        )
-        return score_rc
-
-    metrics_path = run_dir / "metrics.json"
-    try:
-        metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
-    except Exception as exc:
-        print(f"failed to read {metrics_path}: {type(exc).__name__}: {exc}", file=sys.stderr)
-        return 2
-    print_aggregate_summary(metrics)
-    print(
-        f"\n## Elapsed\nwall_time_s={wall_s} total_tasks={total} "
-        f"avg_task_elapsed_s={(metrics.get('primary') or {}).get('avg_elapsed_s')}"
-    )
-    print(f"\nrun_dir: {run_dir}")
-    return 0
+        if rc != 0:
+            overall_rc = rc
+    return overall_rc
 
 
 if __name__ == "__main__":

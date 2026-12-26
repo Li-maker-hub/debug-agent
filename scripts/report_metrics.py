@@ -277,6 +277,8 @@ def _record_health(rec: Dict[str, Any]) -> Tuple[bool, bool]:
         str(rec.get(k) or "") for k in ("detail", "error", "failure_reason")
     ).lower()
     timeout = bool(rec.get("timed_out") or rec.get("timeout") or rec.get("is_timeout"))
+    if rec.get("model_unavailable") is True:
+        timeout = True
     if not timeout and any(x in detail for x in ("timed out", "timeout", "超时")):
         timeout = True
     format_error = bool(
@@ -324,12 +326,15 @@ def _classify_failure(
     reasons = _reasons_text(rec)
     gate = rec.get("gate") if isinstance(rec.get("gate"), dict) else {}
     if refused:
-        gate_not_ok = bool(gate) and (
-            gate.get("ok") is False
-            or gate.get("used_fallback")
-            or gate.get("submission_blocked")
-            or "fallback" in reasons
-            or "unable to determine" in reasons
+        gate_not_ok = (
+            bool(rec.get("submission_blocked"))
+            or (bool(gate) and (
+                gate.get("ok") is False
+                or gate.get("used_fallback")
+                or gate.get("submission_blocked")
+                or "fallback" in reasons
+                or "unable to determine" in reasons
+            ))
         )
         if gate_not_ok or _canonical_failure(rec.get("failure_kind")) == "gate_false_reject":
             return "gate_false_reject"
