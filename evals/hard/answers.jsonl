@@ -1,0 +1,42 @@
+{"id": "h_w01", "category": "web", "answer": "14.69", "grader": "numeric", "tolerance": 0.01}
+{"id": "h_w02", "category": "web", "answer": "78900", "grader": "numeric", "tolerance": 0.01}
+{"id": "h_w03", "category": "web", "answer": "1984 ACC-0731", "grader": "exact"}
+{"id": "h_w04", "category": "web", "answer": "10:48", "grader": "exact"}
+{"id": "h_w05", "category": "web", "answer": "172→156", "grader": "exact"}
+{"id": "h_w06", "category": "web", "answer": "33.20", "grader": "numeric", "tolerance": 0.01}
+{"id": "h_w07", "category": "web", "answer": "5", "grader": "numeric", "tolerance": 0.01}
+{"id": "h_t01", "category": "table", "answer": "19019.08", "grader": "numeric", "tolerance": 0.02}
+{"id": "h_t02", "category": "table", "answer": "44.44", "grader": "numeric", "tolerance": 0.05}
+{"id": "h_t03", "category": "table", "answer": "94.85", "grader": "numeric", "tolerance": 0.02}
+{"id": "h_t04", "category": "table", "answer": "570.38", "grader": "numeric", "tolerance": 0.05}
+{"id": "h_t05", "category": "table", "answer": "14.25", "grader": "numeric", "tolerance": 0.05}
+{"id": "h_t06", "category": "table", "answer": "5.30", "grader": "numeric", "tolerance": 0.05}
+{"id": "h_t07", "category": "table", "answer": "A", "grader": "exact"}
+{"id": "h_c01", "category": "code", "answer": "7.40", "grader": "exact", "accept": ["7.40", "7.4"]}
+{"id": "h_c02", "category": "code", "answer": "1", "grader": "exact"}
+{"id": "h_c03", "category": "code", "answer": "8", "grader": "exact"}
+{"id": "h_c04", "category": "code", "answer": "85.20", "grader": "exact", "accept": ["85.20", "85.2"]}
+{"id": "h_c05", "category": "code", "answer": "a,d,e|None", "grader": "exact"}
+{"id": "h_c06", "category": "code", "answer": "6:21", "grader": "exact"}
+{"id": "h_c07", "category": "code", "answer": "41", "grader": "exact"}
+{"id": "h_r01", "category": "reasoning", "answer": "30.86", "grader": "numeric", "tolerance": 0.05}
+{"id": "h_r02", "category": "reasoning", "answer": "26.65", "grader": "numeric", "tolerance": 0.05}
+{"id": "h_r03", "category": "reasoning", "answer": "8", "grader": "numeric", "tolerance": 0.01}
+{"id": "h_r04", "category": "reasoning", "answer": "24", "grader": "numeric", "tolerance": 0.01}
+{"id": "h_r05", "category": "reasoning", "answer": "5.33", "grader": "numeric", "tolerance": 0.02}
+{"id": "h_r06", "category": "reasoning", "answer": "08:48", "grader": "exact"}
+{"id": "h_r07", "category": "reasoning", "answer": "丁", "grader": "exact"}
+{"id": "h_k01", "category": "crypto", "answer": "LANTERN HILL SEVEN", "grader": "exact"}
+{"id": "h_k02", "category": "crypto", "answer": "SILVER BRIDGE NINE", "grader": "exact"}
+{"id": "h_k03", "category": "crypto", "answer": "HARBOR KEY BLUE", "grader": "exact"}
+{"id": "h_k04", "category": "crypto", "answer": "SILVER RIVER GATE", "grader": "exact"}
+{"id": "h_k05", "category": "crypto", "answer": "EAST TOWER NINE", "grader": "exact"}
+{"id": "h_k06", "category": "crypto", "answer": "TIGER MOON", "grader": "exact"}
+{"id": "h_k07", "category": "crypto", "answer": "NORTH GATE", "grader": "exact"}
+{"id": "h_f01", "category": "file", "answer": "E104,E207,E310,E450,E999", "grader": "exact"}
+{"id": "h_f02", "category": "file", "answer": "5481.00", "grader": "numeric", "tolerance": 0.02}
+{"id": "h_f03", "category": "file", "answer": "6", "grader": "numeric", "tolerance": 0.01}
+{"id": "h_f04", "category": "file", "answer": "47.00", "grader": "numeric", "tolerance": 0.02}
+{"id": "h_f05", "category": "file", "answer": "8", "grader": "numeric", "tolerance": 0.01}
+{"id": "h_f06", "category": "file", "answer": "/api/v2/orders 16", "grader": "exact"}
+{"id": "h_f07", "category": "file", "answer": "60.25", "grader": "numeric", "tolerance": 0.02}

@@ -1,0 +1,33 @@
+{
+  "name": "hard-v1",
+  "version": "1.0.0",
+  "frozen_at": "2026-12-26",
+  "split": "hard",
+  "policy": "先冻结再跑：冻结后不得修改 tasks.jsonl / answers.jsonl / manifest.json；如需修正另起新版本并重新冻结哈希。",
+  "notes": "42 题 = 6 类 × 7 题，全本地自包含（files 内嵌本地镜像站/数据/多文件代码仓库），答案与 grader 隔离在 answers.jsonl，draft_answers.md 记录可复算依据。",
+  "counts": {
+    "web": 7,
+    "table": 7,
+    "code": 7,
+    "reasoning": 7,
+    "crypto": 7,
+    "file": 7
+  },
+  "total": 42,
+  "tasks_file": "tasks.jsonl",
+  "answers_file": "answers.jsonl",
+  "draft_answers_file": "draft_answers.md",
+  "label_distribution_file": "label_distribution.json",
+  "label_distribution": {
+    "total": 42,
+    "medium": 42,
+    "hard": 0,
+    "simple": 0,
+    "medium_hard_ratio": 1.0
+  },
+  "sha256": {
+    "tasks.jsonl": "ca22ab0adf336252c82155421f3e46a70fcbae9325d70ade6ca16e9a2ab3f8a0",
+    "answers.jsonl": "8420858be24143b7fbb0de99d894b6cbf87633d3de60a875322ec5dc64f2e1fd",
+    "draft_answers.md": "4d14310e8b45cbb3c60cd2af6c437ae11b615eb4619dde875c77930d32b5c8e3"
+  }
+}

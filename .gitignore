@@ -8,6 +8,7 @@ decision_trace.jsonl
 evals/report.json
 evals/heldout_runs/
 evals/ood_runs/
+evals/hard_runs/
 # Release assets are not tracked in git; see README.md for SHA-256 and fetch script.
 /dsh_agent.exe
 /tools/crypto_cli.exe
