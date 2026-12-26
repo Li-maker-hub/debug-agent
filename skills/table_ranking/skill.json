@@ -1,8 +1,8 @@
 {
   "name": "table_ranking",
-  "version": "1.0",
+  "version": "1.1",
   "type": "playbook",
-  "description": "数据表格、排名、总数、平均值、日期、单位与表格/PDF/CSV分析。",
+  "description": "数据表格、排名、总数、平均值、日期、单位与表格/PDF/CSV/XLSX 分析（含 doc_tables 表格抽取与跨文件汇总）。",
   "prompt": "playbook.md",
   "when_to_use": "Use when the task needs to read a table or dataset, compute statistics, sort/rank rows, compare values, convert units, or perform a simple calculation.",
   "capabilities": [

@@ -1,8 +1,8 @@
 {
   "name": "programming_solver",
-  "version": "1.0",
+  "version": "1.1",
   "type": "playbook",
-  "description": "编程/代码任务流程：检查工作区、实现算法、编译运行、测试样例和边界、迭代调试。",
+  "description": "编程/代码任务流程：检查工作区、实现算法、编译运行、测试样例和边界、apply_patch 局部修复、迭代调试。",
   "prompt": "playbook.md",
   "when_to_use": "Use when the task asks for code, a function/algorithm, fixing a program, or a computed result requiring scripted execution.",
   "capabilities": [

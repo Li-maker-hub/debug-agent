@@ -9,6 +9,7 @@ from typing import Any, Dict, List
 
 from .agent_contract import classify_tool_result
 
+from .browser import BrowserService
 from .fetching import FetchDownloader, FetchNetPolicy, FetchProviders, FetchService
 from .sandbox import Sandbox
 from .skills import SKILL_REGISTRY
@@ -64,6 +65,20 @@ class ToolExecutor:
             self.workspace, self.providers, self.net_policy, self.downloader,
         )
         self.sandbox = Sandbox(self)
+        self.browser = BrowserService(self)
+
+    def close(self) -> None:
+        """Release optional long-lived resources (headless browser)."""
+        try:
+            self.browser.close()
+        except Exception:
+            pass
+
+    def browser_tool(self, args: Dict[str, Any]) -> str:
+        return self.browser.execute(args)
+
+    def apply_patch(self, args: Dict[str, Any]) -> str:
+        return self.workspace.apply_patch(args)
 
     @property
     def provider_cooldown_seconds(self) -> float:
@@ -223,6 +238,10 @@ class ToolExecutor:
                 return self.list_files(args)
             if name == "use_skill":
                 return self.use_skill(args)
+            if name == "browser":
+                return self.browser_tool(args)
+            if name == "apply_patch":
+                return self.apply_patch(args)
             return f"ERROR: unknown tool {name}"
         except Exception as exc:
             return f"TOOL ERROR ({name}): {type(exc).__name__}: {str(exc)[:300]}"
@@ -344,4 +363,33 @@ TOOLS = [
         ["path", "content"],
     ),
     tool_def("list_files", "List files in the task workspace (or in an optional directory path).", {"path": {"type": "string", "description": "Optional directory path (absolute or workspace-relative)"}}, []),
+    tool_def(
+        "apply_patch",
+        "Atomically edit existing workspace files with either a unified diff (`patch`) or a single `path` + `old` + `new` fragment replacement. Supports dry_run=true to preview, returns hit line numbers, and leaves files untouched on any conflict. Prefer this over rewriting whole files when fixing an existing project.",
+        {
+            "patch": {"type": "string", "description": "Unified diff text (---/+++ and @@ hunks)"},
+            "path": {"type": "string", "description": "File to edit when using old/new mode"},
+            "old": {"type": "string", "description": "Exact old fragment to replace (old/new mode)"},
+            "new": {"type": "string", "description": "Replacement fragment (old/new mode)"},
+            "replace_all": {"type": "boolean", "description": "Replace every occurrence of old (default false; ambiguous matches fail)"},
+            "dry_run": {"type": "boolean", "description": "Preview only; do not write files"},
+        },
+        [],
+    ),
+    tool_def(
+        "browser",
+        "Headless browser for JavaScript-heavy or interactive pages. action=open loads url (http/https public pages, data:text/html, about:blank or a workspace file URL), waits wait_ms, saves the HTML and a screenshot under downloads/ and returns title, saved paths and visible text. Follow-up actions reuse the same page: click(selector), type(selector,text[,submit]), scroll(delta_y), extract(selector), close. Uses the same SSRF private-host guard as web_fetch.",
+        {
+            "action": {"type": "string", "description": "open|click|type|scroll|extract|close (default open)"},
+            "url": {"type": "string", "description": "URL for action=open"},
+            "selector": {"type": "string", "description": "CSS selector for click/type/extract"},
+            "text": {"type": "string", "description": "Text to fill for action=type"},
+            "submit": {"type": "boolean", "description": "Press Enter after typing (action=type)"},
+            "delta_y": {"type": "integer", "description": "Pixels to scroll vertically (action=scroll, default 600)"},
+            "wait_ms": {"type": "integer", "description": "Milliseconds to wait after the action (default 300, max 10000)"},
+            "screenshot": {"type": "boolean", "description": "Save a full-page screenshot on open (default true)"},
+            "max_chars": {"type": "integer", "description": "Max visible text characters returned (default 6000)"},
+        },
+        [],
+    ),
 ]

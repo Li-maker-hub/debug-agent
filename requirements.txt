@@ -3,3 +3,14 @@ beautifulsoup4==4.15.0
 pillow==12.3.0
 numpy==2.5.2
 onnxruntime==1.32.0
+# T11 browser tool: Playwright Python package. A Chromium executable is still
+# required (existing ms-playwright chromium-*/chrome.exe or `python -m playwright
+# install chromium`; HB_BROWSER_EXECUTABLE can point to one). If the package or
+# browser binary is missing, browser calls return `ERROR: browser unavailable`
+# without crashing; set HB_BROWSER=0 to hide/disable the tool.
+playwright==1.66.1
+greenlet==3.5.6
+# T13 PDF table extraction fallback. pdfplumber is OPTIONAL and not installed by
+# default: when present, doc_tables.pdf_tables uses it; otherwise it falls back
+# to pypdf coordinate clustering and finally to plain text with an explicit hint.
+pypdf==7.4.2

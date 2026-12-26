@@ -5,7 +5,7 @@ Use when the task needs to read a table or dataset, compute statistics, sort/ran
 
 ## steps
 1. Locate the underlying dataset or official table (HTML table, CSV/TSV, XLSX, PDF). `web_fetch` saves table-like or binary files under `downloads/`; use `run_python` to inspect them.
-2. For PDFs, search/extract text and tables; for XLSX, parse all sheets with zip+xml if pandas/openpyxl are unavailable. For HTML tables, confirm row count and header meanings.
+2. For PDFs, extract tables with `import doc_tables; print(doc_tables.pdf_tables('downloads/x.pdf'))` (pdfplumber if installed, else pypdf coordinate clustering, else a plain-text hint — state when the grid is approximate). For XLSX, parse all sheets with zip+xml if pandas/openpyxl are unavailable, or call `doc_tables.load_tables('downloads/x.xlsx')`. For multiple CSV/XLSX files, `doc_tables.cross_summarize([...], key='ID')` prints per-file row/numeric summaries and key overlap counts; verify joins and duplicate keys with your own script. For HTML tables, confirm row count and header meanings.
 3. Verify units, currencies, population basis, date ranges, ties, and whether bounds are inclusive. Convert units only when needed and keep precision.
 4. Write a short Python script to filter/sort/sum/rank and print the exact qualifying rows; never eyeball a large table.
 5. Cross-check the computed result against the question's wording (for example "as of 2020", "excluding", "at least") and report the required format.

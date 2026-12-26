@@ -3,11 +3,134 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 from .config import settings
+
+
+class PatchError(ValueError):
+    """Raised when a patch cannot be applied cleanly; nothing is written."""
+
+
+def _strip_diff_path(raw: str) -> str:
+    path = str(raw or "").strip().split("\t")[0].strip()
+    if path.startswith('"') and path.endswith('"') and len(path) >= 2:
+        path = path[1:-1]
+    for prefix in ("a/", "b/", "./"):
+        if path.startswith(prefix):
+            path = path[len(prefix):]
+    return path
+
+
+def _parse_unified_diff(text: str) -> List[Dict[str, Any]]:
+    """Parse a unified diff into [{path, hunks:[{old_start, lines:[(tag,text)]}]}]."""
+    lines = text.splitlines()
+    files: List[Dict[str, Any]] = []
+    current: Dict[str, Any] | None = None
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if line.startswith("--- ") and i + 1 < len(lines) and lines[i + 1].startswith("+++ "):
+            old_path = _strip_diff_path(line[4:])
+            new_path = _strip_diff_path(lines[i + 1][4:])
+            if old_path == "/dev/null":
+                raise PatchError("creating new files from /dev/null is not supported; use write_file")
+            path = new_path or old_path
+            current = {"path": path, "hunks": []}
+            files.append(current)
+            i += 2
+            continue
+        m = re.match(r"^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@", line)
+        if m and current is not None:
+            old_start = int(m.group(1))
+            old_count = int(m.group(2)) if m.group(2) is not None else 1
+            new_count = int(m.group(4)) if m.group(4) is not None else 1
+            hunk_lines: List[Tuple[str, str]] = []
+            i += 1
+            seen_old = 0
+            seen_new = 0
+            while i < len(lines):
+                hl = lines[i]
+                if hl.startswith("@@ ") or (hl.startswith("--- ") and i + 1 < len(lines) and lines[i + 1].startswith("+++ ")):
+                    break
+                if hl.startswith("diff --git") or hl.startswith("index "):
+                    break
+                if hl.startswith("\\ No newline"):
+                    i += 1
+                    continue
+                tag = hl[:1] if hl[:1] in (" ", "+", "-") else " "
+                body = hl[1:] if hl[:1] in (" ", "+", "-") else hl
+                if tag in (" ", "-"):
+                    seen_old += 1
+                if tag in (" ", "+"):
+                    seen_new += 1
+                hunk_lines.append((tag, body))
+                i += 1
+                if seen_old >= old_count and seen_new >= new_count:
+                    break
+            current["hunks"].append({
+                "old_start": old_start,
+                "old_count": old_count,
+                "new_count": new_count,
+                "lines": hunk_lines,
+            })
+            continue
+        i += 1
+    return files
+
+
+def _apply_hunks_to_text(original: str, hunks: List[Dict[str, Any]], rel_path: str) -> Tuple[str, List[str], int, int]:
+    newline = "\r\n" if "\r\n" in original else "\n"
+    had_trailing = original.endswith(("\n", "\r\n"))
+    normalized = original.replace("\r\n", "\n")
+    lines = normalized.split("\n")
+    if had_trailing and lines and lines[-1] == "":
+        lines = lines[:-1]
+    hits: List[str] = []
+    added_total = 0
+    removed_total = 0
+    delta = 0
+    for hunk in hunks:
+        old_block = [body for tag, body in hunk["lines"] if tag in (" ", "-")]
+        new_block = [body for tag, body in hunk["lines"] if tag in (" ", "+")]
+        if not old_block:
+            raise PatchError(f"{rel_path}: empty hunk context at line {hunk['old_start']}")
+        base = max(0, int(hunk["old_start"]) - 1 + delta)
+        idx = -1
+        if lines[base:base + len(old_block)] == old_block:
+            idx = base
+        else:
+            # Unified diffs allow line-number drift; accept a unique nearby match.
+            candidates = []
+            for pos in range(0, len(lines) - len(old_block) + 1):
+                if lines[pos:pos + len(old_block)] == old_block:
+                    candidates.append(pos)
+            if len(candidates) == 1:
+                idx = candidates[0]
+            elif not candidates:
+                raise PatchError(
+                    f"{rel_path}: hunk context not found near line {base + 1} (conflict)"
+                )
+            else:
+                raise PatchError(
+                    f"{rel_path}: hunk context is ambiguous ({len(candidates)} matches) near line {base + 1}"
+                )
+        start_line = idx + 1
+        end_line = idx + len(old_block)
+        lines[idx:idx + len(old_block)] = new_block
+        delta += len(new_block) - len(old_block)
+        added_total += sum(1 for tag, _ in hunk["lines"] if tag == "+")
+        removed_total += sum(1 for tag, _ in hunk["lines"] if tag == "-")
+        span = f"{start_line}-{end_line}" if end_line > start_line else f"{start_line}"
+        hits.append(f"{rel_path}:{span}->new@{start_line}-{start_line + max(0, len(new_block) - 1)}")
+    result = newline.join(lines)
+    if had_trailing:
+        result += newline
+    return result, hits, added_total, removed_total
+
 
 class Workspace:
     """Workspace-scoped file operations (delegated to by ToolExecutor)."""
@@ -156,3 +279,122 @@ class Workspace:
                 "use run_python os.walk for the full list"
             )
         return "\n".join(lines) or "(no files)"
+
+    # ------------------------------------------------------------------
+    # apply_patch: atomic multi-file edit (unified diff or old/new fragment)
+    # ------------------------------------------------------------------
+    def apply_patch(self, args: Dict[str, Any]) -> str:
+        """Apply a unified diff or an old/new replacement, atomically.
+
+        Supported argument shapes:
+          * {"patch": "<unified diff>", "dry_run": false}
+          * {"path": "file.py", "old": "...", "new": "...", "dry_run": false}
+            (aliases: old_text/new_text; replace_all for repeated fragments)
+        On any conflict/error no file is modified and an ERROR string is returned.
+        """
+        if not getattr(settings, "apply_patch_enabled", True):
+            return "ERROR: apply_patch disabled by HB_APPLY_PATCH=0"
+        dry_run = bool(args.get("dry_run"))
+        patch_text = args.get("patch") or args.get("diff") or ""
+        writes: Dict[Path, Tuple[str, str, List[str], int, int]] = {}
+        try:
+            if str(patch_text or "").strip():
+                parsed = _parse_unified_diff(str(patch_text))
+                if not parsed:
+                    return "ERROR: patch contains no unified diff file headers (---/+++)."
+                for fitem in parsed:
+                    raw_path = str(fitem.get("path") or "").strip()
+                    if not raw_path:
+                        raise PatchError("patch file header has an empty path")
+                    target = self._resolve_path(raw_path)
+                    if target in writes:
+                        # Apply subsequent hunks against the already-computed text.
+                        original = writes[target][0]
+                    else:
+                        if not target.is_file():
+                            raise PatchError(f"no such file: {raw_path}")
+                        original = target.read_text(encoding="utf-8", errors="replace")
+                    new_text, hits, added, removed = _apply_hunks_to_text(
+                        original, fitem.get("hunks") or [], raw_path
+                    )
+                    prev_hits = writes[target][2] if target in writes else []
+                    prev_added = writes[target][3] if target in writes else 0
+                    prev_removed = writes[target][4] if target in writes else 0
+                    writes[target] = (
+                        original,
+                        new_text,
+                        prev_hits + hits,
+                        prev_added + added,
+                        prev_removed + removed,
+                    )
+                    if target in writes and writes[target][0] == new_text:
+                        continue
+            else:
+                raw_path = str(args.get("path") or "").strip()
+                if not raw_path:
+                    return "ERROR: provide 'patch' (unified diff) or 'path'+'old'+'new'."
+                old_text = args.get("old")
+                if old_text is None:
+                    old_text = args.get("old_text")
+                new_text_val = args.get("new")
+                if new_text_val is None:
+                    new_text_val = args.get("new_text")
+                if old_text is None or new_text_val is None:
+                    return "ERROR: path requires both 'old' and 'new' strings."
+                old_s = str(old_text)
+                new_s = str(new_text_val)
+                if not old_s:
+                    return "ERROR: 'old' must be a non-empty fragment."
+                target = self._resolve_path(raw_path)
+                if not target.is_file():
+                    return f"ERROR: no such file: {raw_path}"
+                original = target.read_text(encoding="utf-8", errors="replace")
+                count = original.count(old_s)
+                if count == 0:
+                    raise PatchError(f"{raw_path}: old fragment not found (conflict)")
+                replace_all = bool(args.get("replace_all"))
+                if count > 1 and not replace_all:
+                    raise PatchError(
+                        f"{raw_path}: old fragment matches {count} locations; add context or set replace_all=true"
+                    )
+                start_idx = original.find(old_s)
+                start_line = original[:start_idx].count("\n") + 1
+                end_line = start_line + old_s.count("\n")
+                if replace_all:
+                    updated = original.replace(old_s, new_s)
+                else:
+                    updated = original[:start_idx] + new_s + original[start_idx + len(old_s):]
+                hit = f"{raw_path}:{start_line}" if end_line == start_line else f"{raw_path}:{start_line}-{end_line}"
+                writes[target] = (original, updated, [hit], new_s.count("\n") + 1, old_s.count("\n") + 1)
+            if not writes:
+                return "ERROR: patch made no changes."
+        except PatchError as exc:
+            return f"ERROR: patch failed, no files changed (rolled back): {exc}"
+        except Exception as exc:
+            return f"ERROR: patch failed, no files changed (rolled back): {type(exc).__name__}: {str(exc)[:200]}"
+
+        summary_parts: List[str] = []
+        total_added = total_removed = 0
+        for target, (_orig, new_text, hits, added, removed) in writes.items():
+            try:
+                rel = str(target.relative_to(self.owner.root)).replace("\\", "/")
+            except ValueError:
+                rel = str(target)
+            total_added += added
+            total_removed += removed
+            summary_parts.append(f"{rel} (+{added}/-{removed}) hits={','.join(hits)}")
+        mode = "PATCH DRY-RUN OK" if dry_run else "PATCH APPLIED"
+        header = f"{mode} files={len(writes)} +{total_added}/-{total_removed}"
+        detail = " | ".join(summary_parts)
+        if dry_run:
+            return f"{header}\n{detail}\n(dry_run=true; no files written)"
+        for target, (_orig, new_text, hits, _added, _removed) in writes.items():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(new_text, encoding="utf-8")
+            try:
+                rel = str(target.relative_to(self.owner.root)).replace("\\", "/")
+            except ValueError:
+                rel = str(target)
+            if rel not in self.owner.written_files:
+                self.owner.written_files.append(rel)
+        return f"{header}\n{detail}"

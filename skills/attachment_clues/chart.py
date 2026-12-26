@@ -529,6 +529,95 @@ def _fmt_number(v: float) -> str:
     return f"{v:.2f}".rstrip("0").rstrip(".")
 
 
+def fit_y_calibration(
+    tick_pixels: Sequence[float],
+    tick_values: Sequence[float],
+) -> Optional[Dict[str, float]]:
+    """Fit ``value = slope * y_px + intercept`` from y-axis ticks.
+
+    Returns None when fewer than two distinct ticks exist or the linear fit is
+    poor (r^2 < 0.97), so callers never report noisy OCR as calibrated values.
+    """
+    pairs = []
+    # Inputs are aligned (pixel, value) pairs; sort together by pixel position.
+    for px, val in zip(tick_pixels, tick_values):
+        try:
+            fx, fv = float(px), float(val)
+        except Exception:
+            continue
+        if math.isfinite(fx) and math.isfinite(fv):
+            pairs.append((fx, fv))
+    pairs.sort(key=lambda t: t[0])
+    if len(pairs) < 2:
+        return None
+    xs = np.asarray([p[0] for p in pairs], dtype="float64")
+    ys = np.asarray([p[1] for p in pairs], dtype="float64")
+    if float(np.ptp(xs)) == 0.0:
+        return None
+    slope, intercept = np.polyfit(xs, ys, 1)
+    pred = slope * xs + intercept
+    ss_res = float(np.sum((ys - pred) ** 2))
+    ss_tot = float(np.sum((ys - np.mean(ys)) ** 2))
+    r2 = 1.0 - ss_res / ss_tot if ss_tot > 0 else 1.0
+    if not math.isfinite(float(slope)) or abs(float(slope)) < 1e-12 or r2 < 0.97:
+        return None
+    return {
+        "slope": float(slope),
+        "intercept": float(intercept),
+        "r2": round(r2, 5),
+        "n": len(pairs),
+        "min_value": float(ys.min()),
+        "max_value": float(ys.max()),
+    }
+
+
+def y_value_from_norm(y_norm: float, box: Dict[str, int], cal: Dict[str, float]) -> float:
+    """Convert normalized y (0=top..1=bottom) to calibrated axis value."""
+    y_px = box["y0"] + float(y_norm) * max(1, box["y1"] - box["y0"])
+    return cal["slope"] * y_px + cal["intercept"]
+
+
+def _calibrate_from_ocr(
+    y_tick_pixels: Sequence[float],
+    y_label_rows: Sequence[Dict[str, Any]],
+    box: Dict[str, int],
+) -> Optional[Dict[str, float]]:
+    """Pair OCR y-axis labels to detected tick pixels by proximity."""
+    if len(y_tick_pixels) < 2 or not y_label_rows:
+        return None
+    ticks = sorted(float(p) for p in y_tick_pixels)
+    # OCR y coordinates are top-left based and may be offset by a few pixels.
+    matched: List[Tuple[float, float]] = []
+    used = set()
+    for row in y_label_rows:
+        val = row.get("value")
+        try:
+            yv = float(val)
+            oy = float(row.get("y") or 0)
+        except Exception:
+            continue
+        best_i = None
+        best_d = 1e9
+        for i, ty in enumerate(ticks):
+            if i in used:
+                continue
+            d = abs(ty - oy)
+            if d < best_d:
+                best_d, best_i = d, i
+        tol = max(14.0, (box["y1"] - box["y0"]) * 0.08)
+        if best_i is not None and best_d <= tol:
+            used.add(best_i)
+            matched.append((ticks[best_i], yv))
+    if len(matched) >= 2:
+        matched.sort()
+        return fit_y_calibration([p for p, _ in matched], [v for _, v in matched])
+    # Fallback: equal counts after deduplicating labels. Top pixels (small y) map to higher values.
+    vals = sorted({float(r["value"]) for r in y_label_rows if r.get("value") is not None}, reverse=True)
+    if len(vals) == len(ticks):
+        return fit_y_calibration(ticks, vals)
+    return None
+
+
 def analyze_chart(
     image_path: str,
     *,
@@ -596,7 +685,14 @@ def analyze_chart(
             + " (inferred from tick labels; pass x_values=[...] to sample exact positions)"
         )
     effective_range = x_range if x_range is not None else x_range_guess
+    y_cal = _calibrate_from_ocr(tick_px.get("y") or [], ticks.get("y_labels") or [], box)
+    if y_cal:
+        lines.append(
+            "y_value_calibration: value = %.6g * y_px + %.6g (r2=%.4f, n=%d ticks)"
+            % (y_cal["slope"], y_cal["intercept"], y_cal["r2"], y_cal["n"])
+        )
 
+    numeric_rows: List[Dict[str, Any]] = []
     if series:
         # When x_range is supplied it refers to the first and last detected x tick.
         pixels, labels = _sample_positions(
@@ -608,12 +704,85 @@ def analyze_chart(
         lines.append(header)
         for row in rows:
             vals = []
+            num_parts: Dict[str, Any] = {}
             for s in series:
                 v = row["values"].get(s["name"])
                 vals.append("  None" if v is None else f"{v:6.3f}")
+                if v is not None and y_cal is not None:
+                    num_parts[s["name"]] = y_value_from_norm(v, box, y_cal)
+            numeric_rows.append({"x": row["x"], "values": num_parts})
             order = ">".join(display[n] for n in row["order"].split(">")) if row["order"] else ""
             lines.append(f"  {row['x']:<5} " + "  ".join(vals) + f"   {order}")
+        if y_cal is not None:
+            lines.append("y_values_est (calibrated from y-axis ticks; approximate):")
+            for nr in numeric_rows:
+                if not nr["values"]:
+                    continue
+                parts = [f"{display[name]}≈{val:.4g}" for name, val in nr["values"].items()]
+                lines.append(f"  x={nr['x']}: " + "  ".join(parts))
+            # Extrema over sampled x positions for each series.
+            for s in series:
+                pts = [(nr["x"], nr["values"][s["name"]]) for nr in numeric_rows if s["name"] in nr["values"]]
+                if pts:
+                    hi = max(pts, key=lambda t: t[1])
+                    lo = min(pts, key=lambda t: t[1])
+                    lines.append(
+                        f"  extrema {display[s['name']]}: max≈{hi[1]:.4g} at x={hi[0]}; min≈{lo[1]:.4g} at x={lo[0]}"
+                    )
     return "\n".join(lines)
+
+
+def extract_chart_numbers(
+    image_path: str,
+    *,
+    x_values: Optional[Sequence[float]] = None,
+    x_range: Optional[Tuple[float, float]] = None,
+    max_series: int = 4,
+) -> Dict[str, Any]:
+    """Structured numeric extraction (series, y-normalized samples, calibrated values)."""
+    if not os.path.isfile(image_path):
+        return {"error": f"image not found: {image_path}"}
+    rgb = _load_rgb(image_path)
+    h, w = rgb.shape[:2]
+    box = find_plot_box(rgb)
+    series = extract_color_series(rgb, box, max_series=max_series)
+    tick_px = _detect_tick_pixels(rgb, box)
+    ticks = _detect_axis_ticks(image_path, rgb, box)
+    x_span = (tick_px["x"][0], tick_px["x"][-1]) if len(tick_px.get("x") or []) >= 2 else None
+    x_guess = _infer_x_range(ticks.get("x_labels") or [], len(tick_px.get("x") or []))
+    eff_range = x_range if x_range is not None else x_guess
+    y_cal = _calibrate_from_ocr(tick_px.get("y") or [], ticks.get("y_labels") or [], box)
+    result: Dict[str, Any] = {
+        "image": image_path,
+        "size": [w, h],
+        "plot_box": box,
+        "series": [s["name"] for s in series],
+        "y_calibration": y_cal,
+        "x_range_guess": list(x_guess) if x_guess else None,
+        "samples": [],
+        "extrema": {},
+    }
+    if series:
+        pixels, labels = _sample_positions(box, x_values=x_values, x_range=eff_range, x_span=x_span)
+        rows = sample_series(series, box, pixels, labels)
+        for row in rows:
+            item: Dict[str, Any] = {"x": row["x"], "ynorm": dict(row["values"]), "y_values": {}}
+            if y_cal is not None:
+                for name, v in row["values"].items():
+                    if v is not None:
+                        item["y_values"][name] = round(y_value_from_norm(v, box, y_cal), 6)
+            result["samples"].append(item)
+        if y_cal is not None:
+            for s in series:
+                pts = [(item["x"], item["y_values"][s["name"]]) for item in result["samples"] if s["name"] in item["y_values"]]
+                if pts:
+                    hi = max(pts, key=lambda t: t[1])
+                    lo = min(pts, key=lambda t: t[1])
+                    result["extrema"][s["name"]] = {
+                        "max": round(hi[1], 6), "max_x": hi[0],
+                        "min": round(lo[1], 6), "min_x": lo[0],
+                    }
+    return result
 
 
 if __name__ == "__main__":

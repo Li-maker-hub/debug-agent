@@ -814,6 +814,10 @@ class AgentLoop:
                     break
             self._finalize()
         finally:
+            try:
+                st.executor.close()
+            except Exception:
+                pass
             st.trace.close()
         if write_debug:
             self._copy_debug_artifacts()

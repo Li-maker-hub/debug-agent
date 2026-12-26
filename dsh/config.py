@@ -60,6 +60,12 @@ class Settings:
     allow_external_paths: bool = field(
         default_factory=lambda: _env_bool("HB_ALLOW_EXTERNAL_PATHS", False)
     )
+    browser_tool_enabled: bool = field(
+        default_factory=lambda: _env_bool("HB_BROWSER", True)
+    )
+    apply_patch_enabled: bool = field(
+        default_factory=lambda: _env_bool("HB_APPLY_PATCH", True)
+    )
 
     # Task budget scoring: score_task() only selects real runtime budgets.
     complexity_base: float = 0.15
