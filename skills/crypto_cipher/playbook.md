@@ -10,6 +10,7 @@ Use for any task involving 密码/密文/加密解密/编码/哈希/压缩包/�
 1. **先看现成函数，再写代码**：动手前先 `import ciphers as C; print([n for n in dir(C) if not n.startswith('_')])` 看现成函数；有现成函数（`pdf_crack`/`pdf_text`/`pdf_unlock`/`zip_crack`/`hash_crack`/`aes_decrypt` 等）必须直接用，**禁止手写 RC4 / Base64 / zip 解压协议**。
 2. **拿到密码后一步解开（PDF 密码用 ciphers）**：PDF 密码任务找到密码后必须调用 `ciphers.pdf_text(path, password=...)` 或 `ciphers.pdf_unlock(path, candidates)` 直接提取全文，不要再手写解密逻辑或复制密码后手工解密。zip 密码用 `zip_crack`，哈希用 `hash_crack`。
 3. **能力边界**：不支持 bcrypt / rar / 7z 破解（`identify_hash` 仅识别 bcrypt 等格式，不做破解）。先确认格式；遇到不支持的格式直接说明限制，不要伪造结果。
+4. Before submitting the final answer, emit only the requested answer string: strip Python bytes/quote wrappers and explanatory prose, keep exactly the spacing/case/format wording required by the task (including single spaces between words), and verify the final string with a small assertion against the requested shape.
 
 ## Core rule for local puzzles
 
@@ -145,3 +146,4 @@ Stop once the recovered answer is verified by tool execution. If the payload is 
 - Do not hand-write a decoder/decryption protocol when `ciphers` already provides a helper.
 - Do not answer ciphertext, keys, or passwords from mental decoding without executing code.
 - Do not fabricate a plaintext for high-entropy data with an unknown key, and do not dump candidate lists into the final answer.
+- Do not return a Python repr, an explanatory sentence, extra wrapper text, or missing/spaced-out words instead of the exact final answer string requested.

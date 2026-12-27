@@ -30,6 +30,78 @@ import report_metrics as rm  # noqa: E402
 DEFAULT_OUT_DIR = REPO_ROOT / "evals" / "diagnostics"
 FAILURE_ORDER = list(rm.FAILURE_ORDER)
 FAILURE_LABELS = dict(rm.FAILURE_LABELS)
+WRONG_SUBTYPE_ORDER = [
+    "format_whitespace",
+    "format",
+    "unit",
+    "multi_field",
+    "numeric",
+    "reasoning",
+]
+UNCLASSIFIED_SUBTYPE = "unclassified"
+METRICS_ONLY_SUBTYPE = "metrics_only_unclassified"
+
+_NUM_WITH_UNIT_RE = re.compile(
+    r"^\s*([+-]?(?:\d+(?:[.,]\d+)?|\.\d+))\s*([A-Za-z%°℃/]+)?\s*$"
+)
+_MULTI_FIELD_SPLIT_RE = re.compile(r"[\n;|,\t]+")
+
+
+def _normalize_text(value: Any) -> str:
+    return str(value or "").strip()
+
+
+def _norm_compact(value: str) -> str:
+    return re.sub(r"\s+", "", value).casefold()
+
+
+def classify_wrong_answer(answer: Any, gold: Any) -> str:
+    """Classify a wrong-answer mismatch into one of 6 generic subtypes.
+
+    Returns a subtype name only (never echoes answer/gold text).
+    """
+    a = _normalize_text(answer)
+    g = _normalize_text(gold)
+    if not g:
+        return UNCLASSIFIED_SUBTYPE
+    if not a:
+        return "format"
+    if a != g and _norm_compact(a) == _norm_compact(g):
+        return "format_whitespace"
+    # Numeric / unit mismatches: what-if only (generic comparison, never task-specific).
+    ma = _NUM_WITH_UNIT_RE.match(a)
+    mg = _NUM_WITH_UNIT_RE.match(g)
+    if ma and mg:
+        if ma.group(2) and mg.group(2) and ma.group(2).casefold() != mg.group(2).casefold():
+            return "unit"
+        if not ma.group(2) or not mg.group(2):
+            try:
+                va = float(ma.group(1).replace(",", ""))
+                vg = float(mg.group(1).replace(",", ""))
+                if abs(va - vg) > 1e-12:
+                    return "numeric"
+            except ValueError:
+                pass
+    # Multi-field: gold has multiple explicit fields, candidate has a different
+    # field count or misses a field.
+    g_parts = [p.strip() for p in _MULTI_FIELD_SPLIT_RE.split(g) if p.strip()]
+    a_parts = [p.strip() for p in _MULTI_FIELD_SPLIT_RE.split(a) if p.strip()]
+    if len(g_parts) >= 2 and len(a_parts) != len(g_parts):
+        return "multi_field"
+    # Format/wrapper/prose: python bytes repr, quotes, or candidate embedding gold
+    # with extra explanatory text.
+    if re.match(r"^b['\"]", a) or a.startswith(("'", '"')) and a.endswith(("'", '"')):
+        return "format"
+    if g.casefold() in a.casefold() and _norm_compact(a) != _norm_compact(g):
+        return "format"
+    return "reasoning"
+
+
+def _subtype_counts_zero() -> Dict[str, int]:
+    counts = {k: 0 for k in WRONG_SUBTYPE_ORDER}
+    counts[UNCLASSIFIED_SUBTYPE] = 0
+    counts[METRICS_ONLY_SUBTYPE] = 0
+    return counts
 
 
 def _read_json(path: Path) -> Dict[str, Any]:
@@ -73,6 +145,13 @@ def _resolve_answers(run_dir: Path, meta: Dict[str, Any]) -> Optional[Path]:
         if c.is_file():
             return c
     return None
+
+
+def _gold_text(answers: Dict[str, Any], tid: str) -> str:
+    gold = answers.get(tid)
+    if isinstance(gold, dict):
+        gold = gold.get("answer", "")
+    return _normalize_text(gold)
 
 
 def _summary_for_task(run_dir: Path, tid: str) -> Dict[str, Any]:
@@ -174,6 +253,8 @@ def _load_run(
     pred_by_id = {str(p.get("id")): p for p in _read_jsonl(run_dir / "predictions.jsonl")}
 
     counts: Counter[str] = Counter()
+    subtype_counts = _subtype_counts_zero()
+    subtype_by_category: Dict[str, Counter[str]] = defaultdict(Counter)
     feature_counts: Counter[str] = Counter()
     feature_by_failure: Dict[str, Counter[str]] = defaultdict(Counter)
     samples: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
@@ -191,6 +272,11 @@ def _load_run(
         counts[failure] += 1
         summary = _summary_for_task(run_dir, tid)
         raw = pred_by_id.get(tid) or _read_json(run_dir / "raw" / tid / "result.json")
+        subtype = ""
+        if failure == "wrong_answer":
+            subtype = classify_wrong_answer(raw.get("answer", ""), _gold_text(answers, tid))
+            subtype_counts[subtype] += 1
+            subtype_by_category[subtype][str(item.get("category") or "unknown")] += 1
         # attach gate/verify/answer from summary/raw for feature extraction
         merged = dict(raw)
         if summary:
@@ -208,15 +294,18 @@ def _load_run(
             "features": feats,
             "prompt_snippet": _prompt_snippet(run_dir, tid),
         }
+        if subtype:
+            rec["wrong_answer_subtype"] = subtype
         failures.append(rec)
         if len(samples[failure]) < 3:
-            samples[failure].append(
-                {
-                    "category": rec["category"],
-                    "features": feats,
-                    "prompt_snippet": rec["prompt_snippet"],
-                }
-            )
+            sample = {
+                "category": rec["category"],
+                "features": feats,
+                "prompt_snippet": rec["prompt_snippet"],
+            }
+            if subtype:
+                sample["wrong_answer_subtype"] = subtype
+            samples[failure].append(sample)
 
     metrics_primary = metrics.get("primary") if isinstance(metrics.get("primary"), dict) else {}
     metrics_fail = metrics.get("failure_categories") if isinstance(metrics.get("failure_categories"), dict) else {}
@@ -232,6 +321,10 @@ def _load_run(
         samples = defaultdict(list)
         feature_counts = Counter()
         feature_by_failure = defaultdict(Counter)
+        subtype_counts = _subtype_counts_zero()
+        if counts.get("wrong_answer", 0):
+            subtype_counts[METRICS_ONLY_SUBTYPE] = int(counts.get("wrong_answer", 0))
+        subtype_by_category = defaultdict(Counter)
         note = (
             "metrics.json success count differs from re-grading current answers file "
             "(answers likely evolved after this run); aggregate failure counts taken from metrics.json; "
@@ -249,6 +342,10 @@ def _load_run(
         "grading_mismatch": grading_mismatch,
         "note": note,
         "failure_counts": {k: int(counts.get(k, 0)) for k in FAILURE_ORDER},
+        "wrong_answer_subtypes": {k: int(subtype_counts.get(k, 0)) for k in subtype_counts},
+        "wrong_answer_subtype_categories": {
+            k: dict(v) for k, v in subtype_by_category.items()
+        },
         "metrics_failure_counts": {k: int(metrics_fail.get(k, 0)) for k in FAILURE_ORDER if metrics_fail},
         "metrics_success_rate": metrics_primary.get("task_success_rate"),
         "top_features": feature_counts.most_common(15),
@@ -271,13 +368,29 @@ def mine(
         for i, d in enumerate(run_dirs)
     ]
     agg_counts: Counter[str] = Counter()
+    agg_subtypes: Counter[str] = Counter()
+    agg_subtype_categories: Dict[str, Counter[str]] = defaultdict(Counter)
     agg_features: Counter[str] = Counter()
     for r in runs:
         for k, v in r["failure_counts"].items():
             agg_counts[k] += v
+        for k, v in (r.get("wrong_answer_subtypes") or {}).items():
+            agg_subtypes[k] += v
+        for k, cats in (r.get("wrong_answer_subtype_categories") or {}).items():
+            for cat, cnt in (cats or {}).items():
+                agg_subtype_categories[k][cat] += int(cnt)
         for k, v in r["top_features"]:
             agg_features[k] += v
     total_failed = sum(agg_counts.values())
+    classified_wrong = sum(int(agg_subtypes.get(k, 0)) for k in WRONG_SUBTYPE_ORDER)
+    subtype_out = {k: int(agg_subtypes.get(k, 0)) for k in WRONG_SUBTYPE_ORDER}
+    subtype_out[UNCLASSIFIED_SUBTYPE] = int(agg_subtypes.get(UNCLASSIFIED_SUBTYPE, 0))
+    subtype_out[METRICS_ONLY_SUBTYPE] = int(agg_subtypes.get(METRICS_ONLY_SUBTYPE, 0))
+    subtype_shares = {
+        k: round(subtype_out[k] / classified_wrong, 4) if classified_wrong else 0.0
+        for k in WRONG_SUBTYPE_ORDER
+    }
+    format_family = subtype_out["format_whitespace"] + subtype_out["format"]
     report = {
         "generated_at": timestamp or time.strftime("%Y%m%d_%H%M%S"),
         "runs": runs,
@@ -291,6 +404,13 @@ def mine(
                 k: round(agg_counts.get(k, 0) / total_failed, 4) if total_failed else 0.0
                 for k in FAILURE_ORDER
             },
+            "wrong_answer_subtypes": subtype_out,
+            "wrong_answer_subtype_shares": subtype_shares,
+            "wrong_answer_classified_total": classified_wrong,
+            "wrong_answer_unclassified_total": subtype_out[UNCLASSIFIED_SUBTYPE] + subtype_out[METRICS_ONLY_SUBTYPE],
+            "wrong_answer_format_family_total": format_family,
+            "wrong_answer_format_family_share": round(format_family / classified_wrong, 4) if classified_wrong else 0.0,
+            "wrong_answer_subtype_categories": {k: dict(v) for k, v in agg_subtype_categories.items()},
             "top_features": agg_features.most_common(20),
         },
     }
@@ -320,6 +440,27 @@ def render_markdown(report: Dict[str, Any]) -> str:
         cnt = agg["failure_counts"].get(k, 0)
         share = agg["failure_shares"].get(k, 0.0)
         lines.append(f"| {k} | {FAILURE_LABELS[k]} | {cnt} | {share*100:.1f}% |")
+    lines += ["", "## Wrong-answer subtypes", ""]
+    ws = agg.get("wrong_answer_subtypes") or {}
+    wshares = agg.get("wrong_answer_subtype_shares") or {}
+    classified = int(agg.get("wrong_answer_classified_total") or 0)
+    lines += [
+        f"- classified wrong_answer = {classified}; unclassified/metrics-only = "
+        f"{agg.get('wrong_answer_unclassified_total', 0)}; format family (whitespace+format) = "
+        f"{agg.get('wrong_answer_format_family_total', 0)} ({float(agg.get('wrong_answer_format_family_share') or 0)*100:.1f}% of classified)",
+        "",
+        "| subtype | count | share(classified) |",
+        "|---|---:|---:|",
+    ]
+    for k in WRONG_SUBTYPE_ORDER:
+        share = float(wshares.get(k, 0.0)) * 100
+        lines.append(f"| {k} | {int(ws.get(k, 0))} | {share:.1f}% |")
+    lines.append(
+        f"| {UNCLASSIFIED_SUBTYPE} | {int(ws.get(UNCLASSIFIED_SUBTYPE, 0))} | - |"
+    )
+    lines.append(
+        f"| {METRICS_ONLY_SUBTYPE} | {int(ws.get(METRICS_ONLY_SUBTYPE, 0))} | - |"
+    )
     lines += ["", "## Aggregate top features", ""]
     if agg.get("top_features"):
         lines += ["| feature | count |", "|---|---:|"]

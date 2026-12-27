@@ -71,6 +71,49 @@ class FailureMinerTests(unittest.TestCase):
             # prompt is truncated
             self.assertTrue(data["runs"][0]["samples"]["contract_misjudge"][0]["prompt_snippet"].endswith("…"))
 
+    def test_wrong_answer_subtypes_classified_without_leaking_answers(self):
+        self.assertEqual(failure_miner.classify_wrong_answer("NORTHGATE", "NORTH GATE"), "format_whitespace")
+        self.assertEqual(failure_miner.classify_wrong_answer("取到红球的概率是 2/5", "2/5"), "format")
+        self.assertEqual(failure_miner.classify_wrong_answer("b'abc\\r\\n'", "ABC"), "format")
+        self.assertEqual(failure_miner.classify_wrong_answer("3.58", "14.25"), "numeric")
+        self.assertEqual(failure_miner.classify_wrong_answer("12 km", "12 mi"), "unit")
+        self.assertEqual(failure_miner.classify_wrong_answer("a;b", "a;b;c"), "multi_field")
+        self.assertEqual(failure_miner.classify_wrong_answer("REVLIS REVIR", "SILVER RIVER"), "reasoning")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            run = root / "run2"
+            (run / "raw" / "task_w" / "debug").mkdir(parents=True)
+            answers = root / "answers.jsonl"
+            answers.write_text(
+                json.dumps({"id": "task_w", "category": "crypto", "answer": "BLUE SKY", "grader": "exact"}) + "\n",
+                encoding="utf-8",
+            )
+            (run / "run_meta.json").write_text(
+                json.dumps({"tasks_file": str(root / "tasks.jsonl"), "answers_file": str(answers)}),
+                encoding="utf-8",
+            )
+            (run / "metrics.json").write_text(
+                json.dumps({"primary": {"task_success_rate": 0.0}, "failure_categories": {"wrong_answer": 1}}),
+                encoding="utf-8",
+            )
+            (run / "predictions.jsonl").write_text(
+                json.dumps({"id": "task_w", "category": "crypto", "answer": "BLUESKY"}) + "\n",
+                encoding="utf-8",
+            )
+            (run / "raw" / "task_w" / "result.json").write_text(
+                json.dumps({"id": "task_w", "category": "crypto", "prompt": "short prompt", "answer": "BLUESKY"}),
+                encoding="utf-8",
+            )
+            md, js, rep = failure_miner.mine([run], root / "out", timestamp="20260101_000001")
+            sub = rep["aggregate"]["wrong_answer_subtypes"]
+            self.assertEqual(sub["format_whitespace"], 1)
+            self.assertEqual(rep["runs"][0]["failures"][0]["wrong_answer_subtype"], "format_whitespace")
+            self.assertEqual(rep["runs"][0]["failure_counts"]["wrong_answer"], 1)
+            self.assertNotIn("BLUESKY", js.read_text(encoding="utf-8"))
+            self.assertNotIn("BLUE SKY", js.read_text(encoding="utf-8"))
+            self.assertIn("Wrong-answer subtypes", md.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

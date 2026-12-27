@@ -26,5 +26,5 @@
   ],
   "completion_criteria": "The ciphertext/encoded payload/password-protected file is decoded by an executed helper or verified solver, the recovered value matches the question's requested plaintext/key/field, and the final answer uses the exact requested format.",
   "exit_criteria": "Stop once the recovered answer is verified by tool execution. If the payload is genuinely under-specified, encrypted without a key, or uses an unsupported format, state that limitation honestly instead of fabricating a result.",
-  "anti_patterns": "- Do not hand-write a decoder/decryption protocol when `ciphers` already provides a helper.\n- Do not answer ciphertext, keys, or passwords from mental decoding without executing code.\n- Do not fabricate a plaintext for high-entropy data with an unknown key, and do not dump candidate lists into the final answer."
+  "anti_patterns": "- Do not hand-write a decoder/decryption protocol when `ciphers` already provides a helper.\n- Do not answer ciphertext, keys, or passwords from mental decoding without executing code.\n- Do not fabricate a plaintext for high-entropy data with an unknown key, and do not dump candidate lists into the final answer.\n- Do not return a Python repr, an explanatory sentence, extra wrapper text, or missing/spaced-out words instead of the exact final answer string requested."
 }

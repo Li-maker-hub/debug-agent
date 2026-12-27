@@ -1,0 +1,772 @@
+{
+  "generated_at": "20261227_121420",
+  "runs": [
+    {
+      "label": "hard_v1_224425",
+      "run_dir": "evals\\hard_runs\\20261226_224425",
+      "tasks_file": "evals/hard/tasks.jsonl",
+      "answers_file": "C:\\Users\\lcl\\Doubao\\chats\\2026-12-24\\new-chat-1\\debug-agent\\evals\\hard\\answers.jsonl",
+      "n": 42,
+      "passed": 38,
+      "failed": 4,
+      "success_rate": 0.9048,
+      "grading_mismatch": false,
+      "note": "",
+      "failure_counts": {
+        "retrieval_miss": 0,
+        "evidence_conflict": 0,
+        "format_error": 0,
+        "gate_false_reject": 1,
+        "timeout": 0,
+        "wrong_answer": 3,
+        "contract_misjudge": 0,
+        "model_refusal": 0
+      },
+      "wrong_answer_subtypes": {
+        "format_whitespace": 1,
+        "format": 0,
+        "unit": 0,
+        "multi_field": 0,
+        "numeric": 1,
+        "reasoning": 1,
+        "unclassified": 0,
+        "metrics_only_unclassified": 0
+      },
+      "wrong_answer_subtype_categories": {
+        "reasoning": {
+          "crypto": 1
+        },
+        "format_whitespace": {
+          "crypto": 1
+        },
+        "numeric": {
+          "table": 1
+        }
+      },
+      "metrics_failure_counts": {
+        "retrieval_miss": 0,
+        "evidence_conflict": 0,
+        "format_error": 0,
+        "gate_false_reject": 1,
+        "timeout": 0,
+        "wrong_answer": 3,
+        "contract_misjudge": 0,
+        "model_refusal": 0
+      },
+      "metrics_success_rate": 0.9048,
+      "top_features": [
+        [
+          "failure:wrong_answer",
+          3
+        ],
+        [
+          "refusal",
+          1
+        ],
+        [
+          "stage:gate",
+          1
+        ],
+        [
+          "stage:gate_fallback",
+          1
+        ],
+        [
+          "mode:fallback_or_refusal",
+          1
+        ],
+        [
+          "failure:gate_false_reject",
+          1
+        ]
+      ],
+      "feature_by_failure": {
+        "wrong_answer": [
+          [
+            "failure:wrong_answer",
+            3
+          ]
+        ],
+        "gate_false_reject": [
+          [
+            "refusal",
+            1
+          ],
+          [
+            "stage:gate",
+            1
+          ],
+          [
+            "stage:gate_fallback",
+            1
+          ],
+          [
+            "mode:fallback_or_refusal",
+            1
+          ],
+          [
+            "failure:gate_false_reject",
+            1
+          ]
+        ]
+      },
+      "samples": {
+        "gate_false_reject": [
+          {
+            "category": "web",
+            "features": [
+              "refusal",
+              "stage:gate",
+              "stage:gate_fallback",
+              "mode:fallback_or_refusal",
+              "failure:gate_false_reject"
+            ],
+            "prompt_snippet": "工作区 `site/gazette.example/` 下是地方报纸数字档案。请从首页进入 1978 年 3 月 12 日第 312 期，找到《青河桥建成通车》报道中最初给出的桥长，再查阅更正栏并把勘误后的长度作为最终值…"
+          }
+        ],
+        "wrong_answer": [
+          {
+            "category": "crypto",
+            "features": [
+              "failure:wrong_answer"
+            ],
+            "prompt_snippet": "工作区 `cipher.txt` 是 Base64 文本，`key.txt` 给出列换位密钥，`hint.txt` 说明处理流程。请先 Base64 解码，按密钥升序排列的列顺序做列换位解密，得到一串中间英文，再把每个单…",
+            "wrong_answer_subtype": "reasoning"
+          },
+          {
+            "category": "crypto",
+            "features": [
+              "failure:wrong_answer"
+            ],
+            "prompt_snippet": "工作区 `cipher.txt` 是一段 Playfair 密文，`key.txt` 给出密钥。请按标准 5×5 Playfair 规则解密（I/J 合并，密钥去重后填入 5×5 方阵，其余字母按字母序补齐；解密时同行动…",
+            "wrong_answer_subtype": "format_whitespace"
+          },
+          {
+            "category": "table",
+            "features": [
+              "failure:wrong_answer"
+            ],
+            "prompt_snippet": "工作区 `data/` 有楼宇电表 `meters.csv`、楼宇负责人 `roster.csv` 和数据说明 `README.md`。请先找出负责人为“陈岚”的楼宇编号，整理该楼宇 2022 年和 2023 年的有效用…",
+            "wrong_answer_subtype": "numeric"
+          }
+        ]
+      },
+      "failures": [
+        {
+          "id": "h_k04",
+          "category": "crypto",
+          "failure": "wrong_answer",
+          "features": [
+            "failure:wrong_answer"
+          ],
+          "prompt_snippet": "工作区 `cipher.txt` 是 Base64 文本，`key.txt` 给出列换位密钥，`hint.txt` 说明处理流程。请先 Base64 解码，按密钥升序排列的列顺序做列换位解密，得到一串中间英文，再把每个单…",
+          "wrong_answer_subtype": "reasoning"
+        },
+        {
+          "id": "h_k07",
+          "category": "crypto",
+          "failure": "wrong_answer",
+          "features": [
+            "failure:wrong_answer"
+          ],
+          "prompt_snippet": "工作区 `cipher.txt` 是一段 Playfair 密文，`key.txt` 给出密钥。请按标准 5×5 Playfair 规则解密（I/J 合并，密钥去重后填入 5×5 方阵，其余字母按字母序补齐；解密时同行动…",
+          "wrong_answer_subtype": "format_whitespace"
+        },
+        {
+          "id": "h_t05",
+          "category": "table",
+          "failure": "wrong_answer",
+          "features": [
+            "failure:wrong_answer"
+          ],
+          "prompt_snippet": "工作区 `data/` 有楼宇电表 `meters.csv`、楼宇负责人 `roster.csv` 和数据说明 `README.md`。请先找出负责人为“陈岚”的楼宇编号，整理该楼宇 2022 年和 2023 年的有效用…",
+          "wrong_answer_subtype": "numeric"
+        },
+        {
+          "id": "h_w05",
+          "category": "web",
+          "failure": "gate_false_reject",
+          "features": [
+            "refusal",
+            "stage:gate",
+            "stage:gate_fallback",
+            "mode:fallback_or_refusal",
+            "failure:gate_false_reject"
+          ],
+          "prompt_snippet": "工作区 `site/gazette.example/` 下是地方报纸数字档案。请从首页进入 1978 年 3 月 12 日第 312 期，找到《青河桥建成通车》报道中最初给出的桥长，再查阅更正栏并把勘误后的长度作为最终值…"
+        }
+      ]
+    },
+    {
+      "label": "hard2_cal1_002052",
+      "run_dir": "evals\\hard2_draft_runs\\20261227_002052",
+      "tasks_file": "evals/hard2_draft/tasks.jsonl",
+      "answers_file": "C:\\Users\\lcl\\Doubao\\chats\\2026-12-24\\new-chat-1\\debug-agent\\evals\\hard2_draft\\answers.jsonl",
+      "n": 42,
+      "passed": 38,
+      "failed": 4,
+      "success_rate": 0.9048,
+      "grading_mismatch": true,
+      "note": "metrics.json success count differs from re-grading current answers file (answers likely evolved after this run); aggregate failure counts taken from metrics.json; per-task samples omitted.",
+      "failure_counts": {
+        "retrieval_miss": 0,
+        "evidence_conflict": 0,
+        "format_error": 0,
+        "gate_false_reject": 0,
+        "timeout": 0,
+        "wrong_answer": 4,
+        "contract_misjudge": 0,
+        "model_refusal": 0
+      },
+      "wrong_answer_subtypes": {
+        "format_whitespace": 0,
+        "format": 0,
+        "unit": 0,
+        "multi_field": 0,
+        "numeric": 0,
+        "reasoning": 0,
+        "unclassified": 0,
+        "metrics_only_unclassified": 4
+      },
+      "wrong_answer_subtype_categories": {},
+      "metrics_failure_counts": {
+        "retrieval_miss": 0,
+        "evidence_conflict": 0,
+        "format_error": 0,
+        "gate_false_reject": 0,
+        "timeout": 0,
+        "wrong_answer": 4,
+        "contract_misjudge": 0,
+        "model_refusal": 0
+      },
+      "metrics_success_rate": 0.9048,
+      "top_features": [],
+      "feature_by_failure": {},
+      "samples": {},
+      "failures": []
+    },
+    {
+      "label": "hard2_cal2_002701",
+      "run_dir": "evals\\hard2_draft_runs\\20261227_002701",
+      "tasks_file": "evals/hard2_draft/tasks.jsonl",
+      "answers_file": "C:\\Users\\lcl\\Doubao\\chats\\2026-12-24\\new-chat-1\\debug-agent\\evals\\hard2_draft\\answers.jsonl",
+      "n": 42,
+      "passed": 37,
+      "failed": 5,
+      "success_rate": 0.881,
+      "grading_mismatch": false,
+      "note": "",
+      "failure_counts": {
+        "retrieval_miss": 1,
+        "evidence_conflict": 0,
+        "format_error": 0,
+        "gate_false_reject": 0,
+        "timeout": 0,
+        "wrong_answer": 3,
+        "contract_misjudge": 0,
+        "model_refusal": 1
+      },
+      "wrong_answer_subtypes": {
+        "format_whitespace": 1,
+        "format": 1,
+        "unit": 0,
+        "multi_field": 0,
+        "numeric": 0,
+        "reasoning": 1,
+        "unclassified": 0,
+        "metrics_only_unclassified": 0
+      },
+      "wrong_answer_subtype_categories": {
+        "format": {
+          "crypto": 1
+        },
+        "reasoning": {
+          "crypto": 1
+        },
+        "format_whitespace": {
+          "crypto": 1
+        }
+      },
+      "metrics_failure_counts": {
+        "retrieval_miss": 1,
+        "evidence_conflict": 0,
+        "format_error": 0,
+        "gate_false_reject": 0,
+        "timeout": 0,
+        "wrong_answer": 3,
+        "contract_misjudge": 0,
+        "model_refusal": 1
+      },
+      "metrics_success_rate": 0.881,
+      "top_features": [
+        [
+          "tool:run_command:parse_or_execution_error",
+          3
+        ],
+        [
+          "failure:wrong_answer",
+          3
+        ],
+        [
+          "mode:sandbox_blocked",
+          2
+        ],
+        [
+          "tool:run_python:sandbox_blocked",
+          1
+        ],
+        [
+          "failure:retrieval_miss",
+          1
+        ],
+        [
+          "refusal",
+          1
+        ],
+        [
+          "tool:run_command:sandbox_blocked",
+          1
+        ],
+        [
+          "failure:model_refusal",
+          1
+        ]
+      ],
+      "feature_by_failure": {
+        "wrong_answer": [
+          [
+            "failure:wrong_answer",
+            3
+          ],
+          [
+            "tool:run_command:parse_or_execution_error",
+            2
+          ],
+          [
+            "tool:run_python:sandbox_blocked",
+            1
+          ],
+          [
+            "mode:sandbox_blocked",
+            1
+          ]
+        ],
+        "retrieval_miss": [
+          [
+            "tool:run_command:parse_or_execution_error",
+            1
+          ],
+          [
+            "failure:retrieval_miss",
+            1
+          ]
+        ],
+        "model_refusal": [
+          [
+            "refusal",
+            1
+          ],
+          [
+            "tool:run_command:sandbox_blocked",
+            1
+          ],
+          [
+            "mode:sandbox_blocked",
+            1
+          ],
+          [
+            "failure:model_refusal",
+            1
+          ]
+        ]
+      },
+      "samples": {
+        "retrieval_miss": [
+          {
+            "category": "web",
+            "features": [
+              "tool:run_command:parse_or_execution_error",
+              "failure:retrieval_miss"
+            ],
+            "prompt_snippet": "工作区 `site/seedbank.example/` 下是高原种子库的本地镜像目录。请从首页出发查找馆藏目录、入库口径、A/B 区馆藏及各自的 provenance 页面，筛出“实际入库年份早于 1990 年且类型为…"
+          }
+        ],
+        "wrong_answer": [
+          {
+            "category": "crypto",
+            "features": [
+              "tool:run_command:parse_or_execution_error",
+              "failure:wrong_answer"
+            ],
+            "prompt_snippet": "工作区 `cipher.txt` 是一段 Base32 密文，`note.txt` 给出了确定凯撒位移量的线索。请先做 Base32 解码，根据 note.txt 中年份各位数字之和确定凯撒位移量，再对解码后的字母按该位…",
+            "wrong_answer_subtype": "format"
+          },
+          {
+            "category": "crypto",
+            "features": [
+              "tool:run_python:sandbox_blocked",
+              "mode:sandbox_blocked",
+              "failure:wrong_answer"
+            ],
+            "prompt_snippet": "工作区 `cipher.txt` 是 Base64 文本，`key.txt` 给出列换位密钥，`hint.txt` 说明处理流程。请先 Base64 解码，按密钥升序排列的列顺序做列换位解密，得到一串中间英文，再把每个单…",
+            "wrong_answer_subtype": "reasoning"
+          },
+          {
+            "category": "crypto",
+            "features": [
+              "tool:run_command:parse_or_execution_error",
+              "failure:wrong_answer"
+            ],
+            "prompt_snippet": "工作区 `cipher.txt` 是 A/B 两组字母组成的五位分组编码，`hint.txt` 给出映射规则和后续步骤。请先按每 5 位一组、以 A=0、B=1 的五位二进制转成 0-25 的字母序号，解码得到中间英文串…",
+            "wrong_answer_subtype": "format_whitespace"
+          }
+        ],
+        "model_refusal": [
+          {
+            "category": "web",
+            "features": [
+              "refusal",
+              "tool:run_command:sandbox_blocked",
+              "mode:sandbox_blocked",
+              "failure:model_refusal"
+            ],
+            "prompt_snippet": "工作区 `site/buoy-net.example/` 下是近海浮标监测网页面。请查找浮标 B-07 在 2024-07-01 至 2024-07-03 的盐度原始读数，先根据维护通告替换无效读数，再应用最新维护记录中…"
+          }
+        ]
+      },
+      "failures": [
+        {
+          "id": "h2_k02",
+          "category": "crypto",
+          "failure": "wrong_answer",
+          "features": [
+            "tool:run_command:parse_or_execution_error",
+            "failure:wrong_answer"
+          ],
+          "prompt_snippet": "工作区 `cipher.txt` 是一段 Base32 密文，`note.txt` 给出了确定凯撒位移量的线索。请先做 Base32 解码，根据 note.txt 中年份各位数字之和确定凯撒位移量，再对解码后的字母按该位…",
+          "wrong_answer_subtype": "format"
+        },
+        {
+          "id": "h2_k04",
+          "category": "crypto",
+          "failure": "wrong_answer",
+          "features": [
+            "tool:run_python:sandbox_blocked",
+            "mode:sandbox_blocked",
+            "failure:wrong_answer"
+          ],
+          "prompt_snippet": "工作区 `cipher.txt` 是 Base64 文本，`key.txt` 给出列换位密钥，`hint.txt` 说明处理流程。请先 Base64 解码，按密钥升序排列的列顺序做列换位解密，得到一串中间英文，再把每个单…",
+          "wrong_answer_subtype": "reasoning"
+        },
+        {
+          "id": "h2_k06",
+          "category": "crypto",
+          "failure": "wrong_answer",
+          "features": [
+            "tool:run_command:parse_or_execution_error",
+            "failure:wrong_answer"
+          ],
+          "prompt_snippet": "工作区 `cipher.txt` 是 A/B 两组字母组成的五位分组编码，`hint.txt` 给出映射规则和后续步骤。请先按每 5 位一组、以 A=0、B=1 的五位二进制转成 0-25 的字母序号，解码得到中间英文串…",
+          "wrong_answer_subtype": "format_whitespace"
+        },
+        {
+          "id": "h2_w03",
+          "category": "web",
+          "failure": "retrieval_miss",
+          "features": [
+            "tool:run_command:parse_or_execution_error",
+            "failure:retrieval_miss"
+          ],
+          "prompt_snippet": "工作区 `site/seedbank.example/` 下是高原种子库的本地镜像目录。请从首页出发查找馆藏目录、入库口径、A/B 区馆藏及各自的 provenance 页面，筛出“实际入库年份早于 1990 年且类型为…"
+        },
+        {
+          "id": "h2_w06",
+          "category": "web",
+          "failure": "model_refusal",
+          "features": [
+            "refusal",
+            "tool:run_command:sandbox_blocked",
+            "mode:sandbox_blocked",
+            "failure:model_refusal"
+          ],
+          "prompt_snippet": "工作区 `site/buoy-net.example/` 下是近海浮标监测网页面。请查找浮标 B-07 在 2024-07-01 至 2024-07-03 的盐度原始读数，先根据维护通告替换无效读数，再应用最新维护记录中…"
+        }
+      ]
+    },
+    {
+      "label": "heldout_latest",
+      "run_dir": "evals\\heldout_runs\\20261227_111801",
+      "tasks_file": "evals/heldout/tasks.jsonl",
+      "answers_file": "C:\\Users\\lcl\\Doubao\\chats\\2026-12-24\\new-chat-1\\debug-agent\\evals\\heldout\\answers.jsonl",
+      "n": 120,
+      "passed": 118,
+      "failed": 2,
+      "success_rate": 0.9833,
+      "grading_mismatch": false,
+      "note": "",
+      "failure_counts": {
+        "retrieval_miss": 1,
+        "evidence_conflict": 0,
+        "format_error": 0,
+        "gate_false_reject": 0,
+        "timeout": 0,
+        "wrong_answer": 1,
+        "contract_misjudge": 0,
+        "model_refusal": 0
+      },
+      "wrong_answer_subtypes": {
+        "format_whitespace": 0,
+        "format": 1,
+        "unit": 0,
+        "multi_field": 0,
+        "numeric": 0,
+        "reasoning": 0,
+        "unclassified": 0,
+        "metrics_only_unclassified": 0
+      },
+      "wrong_answer_subtype_categories": {
+        "format": {
+          "reasoning": 1
+        }
+      },
+      "metrics_failure_counts": {
+        "retrieval_miss": 1,
+        "evidence_conflict": 0,
+        "format_error": 0,
+        "gate_false_reject": 0,
+        "timeout": 0,
+        "wrong_answer": 1,
+        "contract_misjudge": 0,
+        "model_refusal": 0
+      },
+      "metrics_success_rate": 0.9833,
+      "top_features": [
+        [
+          "failure:wrong_answer",
+          1
+        ],
+        [
+          "failure:retrieval_miss",
+          1
+        ]
+      ],
+      "feature_by_failure": {
+        "wrong_answer": [
+          [
+            "failure:wrong_answer",
+            1
+          ]
+        ],
+        "retrieval_miss": [
+          [
+            "failure:retrieval_miss",
+            1
+          ]
+        ]
+      },
+      "samples": {
+        "retrieval_miss": [
+          {
+            "category": "web",
+            "features": [
+              "failure:retrieval_miss"
+            ],
+            "prompt_snippet": "工作区 `site/solar-report.test/` 有光伏电站 6 月发电报表与统计说明。两个电站 6 月实际并网总电量是多少 MWh？只输出数字。"
+          }
+        ],
+        "wrong_answer": [
+          {
+            "category": "reasoning",
+            "features": [
+              "failure:wrong_answer"
+            ],
+            "prompt_snippet": "袋中有 4 个红球和 6 个蓝球，随机取一个球，取到红球的概率是多少？用最简分数表示。",
+            "wrong_answer_subtype": "format"
+          }
+        ]
+      },
+      "failures": [
+        {
+          "id": "r08",
+          "category": "reasoning",
+          "failure": "wrong_answer",
+          "features": [
+            "failure:wrong_answer"
+          ],
+          "prompt_snippet": "袋中有 4 个红球和 6 个蓝球，随机取一个球，取到红球的概率是多少？用最简分数表示。",
+          "wrong_answer_subtype": "format"
+        },
+        {
+          "id": "w15",
+          "category": "web",
+          "failure": "retrieval_miss",
+          "features": [
+            "failure:retrieval_miss"
+          ],
+          "prompt_snippet": "工作区 `site/solar-report.test/` 有光伏电站 6 月发电报表与统计说明。两个电站 6 月实际并网总电量是多少 MWh？只输出数字。"
+        }
+      ]
+    },
+    {
+      "label": "ood_latest",
+      "run_dir": "evals\\ood_runs\\20261227_112713",
+      "tasks_file": "evals/ood/tasks.jsonl",
+      "answers_file": "C:\\Users\\lcl\\Doubao\\chats\\2026-12-24\\new-chat-1\\debug-agent\\evals\\ood\\answers.jsonl",
+      "n": 36,
+      "passed": 36,
+      "failed": 0,
+      "success_rate": 1.0,
+      "grading_mismatch": false,
+      "note": "",
+      "failure_counts": {
+        "retrieval_miss": 0,
+        "evidence_conflict": 0,
+        "format_error": 0,
+        "gate_false_reject": 0,
+        "timeout": 0,
+        "wrong_answer": 0,
+        "contract_misjudge": 0,
+        "model_refusal": 0
+      },
+      "wrong_answer_subtypes": {
+        "format_whitespace": 0,
+        "format": 0,
+        "unit": 0,
+        "multi_field": 0,
+        "numeric": 0,
+        "reasoning": 0,
+        "unclassified": 0,
+        "metrics_only_unclassified": 0
+      },
+      "wrong_answer_subtype_categories": {},
+      "metrics_failure_counts": {
+        "retrieval_miss": 0,
+        "evidence_conflict": 0,
+        "format_error": 0,
+        "gate_false_reject": 0,
+        "timeout": 0,
+        "wrong_answer": 0,
+        "contract_misjudge": 0,
+        "model_refusal": 0
+      },
+      "metrics_success_rate": 1.0,
+      "top_features": [],
+      "feature_by_failure": {},
+      "samples": {},
+      "failures": []
+    }
+  ],
+  "aggregate": {
+    "runs": 5,
+    "tasks": 282,
+    "passed": 267,
+    "failed": 15,
+    "failure_counts": {
+      "retrieval_miss": 2,
+      "evidence_conflict": 0,
+      "format_error": 0,
+      "gate_false_reject": 1,
+      "timeout": 0,
+      "wrong_answer": 11,
+      "contract_misjudge": 0,
+      "model_refusal": 1
+    },
+    "failure_shares": {
+      "retrieval_miss": 0.1333,
+      "evidence_conflict": 0.0,
+      "format_error": 0.0,
+      "gate_false_reject": 0.0667,
+      "timeout": 0.0,
+      "wrong_answer": 0.7333,
+      "contract_misjudge": 0.0,
+      "model_refusal": 0.0667
+    },
+    "wrong_answer_subtypes": {
+      "format_whitespace": 2,
+      "format": 2,
+      "unit": 0,
+      "multi_field": 0,
+      "numeric": 1,
+      "reasoning": 2,
+      "unclassified": 0,
+      "metrics_only_unclassified": 4
+    },
+    "wrong_answer_subtype_shares": {
+      "format_whitespace": 0.2857,
+      "format": 0.2857,
+      "unit": 0.0,
+      "multi_field": 0.0,
+      "numeric": 0.1429,
+      "reasoning": 0.2857
+    },
+    "wrong_answer_classified_total": 7,
+    "wrong_answer_unclassified_total": 4,
+    "wrong_answer_format_family_total": 4,
+    "wrong_answer_format_family_share": 0.5714,
+    "wrong_answer_subtype_categories": {
+      "reasoning": {
+        "crypto": 2
+      },
+      "format_whitespace": {
+        "crypto": 2
+      },
+      "numeric": {
+        "table": 1
+      },
+      "format": {
+        "crypto": 1,
+        "reasoning": 1
+      }
+    },
+    "top_features": [
+      [
+        "failure:wrong_answer",
+        7
+      ],
+      [
+        "tool:run_command:parse_or_execution_error",
+        3
+      ],
+      [
+        "refusal",
+        2
+      ],
+      [
+        "mode:sandbox_blocked",
+        2
+      ],
+      [
+        "failure:retrieval_miss",
+        2
+      ],
+      [
+        "stage:gate",
+        1
+      ],
+      [
+        "stage:gate_fallback",
+        1
+      ],
+      [
+        "mode:fallback_or_refusal",
+        1
+      ],
+      [
+        "failure:gate_false_reject",
+        1
+      ],
+      [
+        "tool:run_python:sandbox_blocked",
+        1
+      ],
+      [
+        "tool:run_command:sandbox_blocked",
+        1
+      ],
+      [
+        "failure:model_refusal",
+        1
+      ]
+    ]
+  }
+}

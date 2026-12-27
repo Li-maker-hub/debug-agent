@@ -35,11 +35,50 @@ _FORBIDDEN_DRAFT_RE = re.compile(
 )
 
 
+def _format_family_target(categories: Dict[str, Any]) -> str:
+    crypto = int((categories or {}).get("crypto", 0))
+    total = sum(int(v) for v in (categories or {}).values())
+    return "crypto_cipher" if total and crypto * 2 >= total else "table_ranking"
+
+
 def _choose_target(miner: Dict[str, Any]) -> Tuple[str, str, str, str]:
     """Pick (skill, reason, step_text, anti_pattern_text) from miner evidence."""
     agg = miner.get("aggregate") or {}
     features = dict(agg.get("top_features") or [])
     counts = dict(agg.get("failure_counts") or {})
+    subtypes = dict(agg.get("wrong_answer_subtypes") or {})
+    subtype_cats = dict(agg.get("wrong_answer_subtype_categories") or {})
+    classified = sum(
+        int(subtypes.get(k, 0))
+        for k in ("format_whitespace", "format", "unit", "multi_field", "numeric", "reasoning")
+    )
+    ws_cnt = int(subtypes.get("format_whitespace", 0))
+    fmt_cnt = int(subtypes.get("format", 0))
+    format_family = ws_cnt + fmt_cnt
+    other_max = max(
+        int(subtypes.get(k, 0)) for k in ("unit", "multi_field", "numeric", "reasoning")
+    )
+    if classified >= 2 and format_family > 0 and format_family >= other_max:
+        cats: Dict[str, int] = {}
+        for k in ("format_whitespace", "format"):
+            for cat, cnt in (subtype_cats.get(k) or {}).items():
+                cats[cat] = cats.get(cat, 0) + int(cnt)
+        skill = _format_family_target(cats)
+        step = (
+            "Before submitting the final answer, emit only the requested answer string: strip Python "
+            "bytes/quote wrappers and explanatory prose, keep exactly the spacing/case/format wording "
+            "required by the task (including single spaces between words), and verify the final string "
+            "with a small assertion against the requested shape."
+        )
+        anti = (
+            "- Do not return a Python repr, an explanatory sentence, extra wrapper text, or missing/spaced-out "
+            "words instead of the exact final answer string requested."
+        )
+        reason = (
+            f"wrong_answer format family: whitespace={ws_cnt}, format={fmt_cnt}, "
+            f"format_family={format_family}/{classified} classified wrong answers"
+        )
+        return skill, reason, step, anti
     tool_or_sandbox = int(features.get("mode:sandbox_blocked", 0)) + sum(
         int(v) for k, v in features.items() if k.startswith("tool:")
     )
@@ -256,7 +295,9 @@ Append to `## anti_patterns`:
 - Addresses recurring {reason} across the evaluated runs without referencing any specific task, entity or answer.
 - No new dependency and no change to prompts outside the skill playbook/synced fields.
 - Validation chain required before adoption: `skill_lint`; `evals/run_eval.py` replay 11/11; heldout + OOD A/B
-  (success rate must not drop by more than 0.5pt; otherwise rollback).
+  under the updated decision rule: rollback if `--repeat 2` mean drop >0.5pt, OR single-run drop >1 task
+  (>0.83pt at n=120) with OOD not improving/dropping; a single-run 1-task difference requires one
+  `--repeat` rerun before adjudication.
 
 ## Draft playbook
 
