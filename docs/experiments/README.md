@@ -16,13 +16,24 @@ and contain no task-specific entity names, answers, or task IDs.
    before adjudication; only the repeat mean (or a >1-task drop with OOD not improving) can veto.
    Rationale: with ±2-task sampling noise on 120 tasks, a single-run 0.5pt rule vetoes every proposal
    (e.g. 1 task = 0.83pt), so adoption decisions need a repeat mean or a clearly larger regression.
+4. **Adoption gate (updated 2026-12-27)**: adopt only if results do not regress AND either (a) a
+   measurable gain is observed on heldout/OOD or another tracked metric, or (b) a risk rationale is
+   written down and the decision is tagged `[observe]` for next-round recheck. A zero-gain adopt
+   (ties only) MUST be marked `[observe]` and added to the **Next-round review checklist** below.
+
+## Next-round review checklist
+
+- [ ] Proposal 02 (`crypto_cipher` format-family answer guard): zero-gain tie on heldout/OOD at
+      adoption, marked `[observe]`. Next balance-available round, re-run heldout/OOD (or a targeted
+      format-family slice) and confirm no regression; rollback if it breaches the repeat-2/OOD
+      rollback threshold. Keep the skill change only while observed safe.
 
 ## Proposals
 
 | # | Proposal | Evidence | Replay | heldout A/B | OOD A/B | Decision |
 |---|---|---|---|---|---:|---|
 | 01 | `proposals/01_sandbox_tool_guard.md`（`programming_solver`：追加 sandbox/tool 失败处理步骤与反模式；目标段 `steps`、`anti_patterns`） | `evals/diagnostics/failure_miner_20261227_103337.json`：5 runs / 282 tasks / 15 failed；sandbox_blocked=2，tool failures=8，wrong_answer=11；无题号/实体名/答案 | 提案前 11/11，提案后 11/11（lint 0 error） | before `heldout_runs/20261227_111801`：118/120 = 98.33%（cited 90.0%）；after `heldout_runs/20261227_113155`：117/120 = 97.50%（cited 85.83%）；**−0.83pt > 0.5pt 旧门槛** | before `ood_runs/20261227_112713`：36/36 = 100%；after `ood_runs/20261227_114127`：36/36 = 100%（持平） | **reject（回滚）**：已 `git checkout` 还原 `skills/programming_solver/{playbook.md,skill.json}`；提案与草案留档，不改 skill |
-| 02 | `proposals/02_format_family_answer_guard.md`（`crypto_cipher`：追加最终答案格式/空格/Python repr 防护步骤与反模式；目标段 `steps`、`anti_patterns`） | `evals/diagnostics/failure_miner_20261227_121420.json`：5 runs / 282 tasks / 15 failed；wrong_answer 11/15，其中可分类 7 条：format_whitespace=2、format=2、reasoning=2、numeric=1、unit=0、multi_field=0（另 4 条 metrics-only 不可分类）；**格式族（空格+格式）=4/7 = 57.1% 为主因**，其中 crypto 占 3/4；无题号/实体名/答案 | 提案前 11/11，提案后 11/11（lint 11 playbooks 0 error） | before `heldout_runs/20261227_111801`：118/120 = 98.33%（cited 90.0%/80.33%）；after `heldout_runs/20261227_121550`：118/120 = 98.33%（cited 91.67%/82.5%）；持平（0pt，按新门槛无需 repeat） | before `ood_runs/20261227_112713`：36/36 = 100%（cited 88.89%/80.79%）；after `ood_runs/20261227_122456`：36/36 = 100%（cited 88.89%/81.81%）；持平 | **adopt**：保留并提交 `skills/crypto_cipher/{playbook.md,skill.json}`；提案与草案留档 |
+| 02 | `proposals/02_format_family_answer_guard.md`（`crypto_cipher`：追加最终答案格式/空格/Python repr 防护步骤与反模式；目标段 `steps`、`anti_patterns`） | `evals/diagnostics/failure_miner_20261227_121420.json`：5 runs / 282 tasks / 15 failed；wrong_answer 11/15，其中可分类 7 条：format_whitespace=2、format=2、reasoning=2、numeric=1、unit=0、multi_field=0（另 4 条 metrics-only 不可分类）；**格式族（空格+格式）=4/7 = 57.1% 为主因**，其中 crypto 占 3/4；无题号/实体名/答案 | 提案前 11/11，提案后 11/11（lint 11 playbooks 0 error） | before `heldout_runs/20261227_111801`：118/120 = 98.33%（cited 90.0%/80.33%）；after `heldout_runs/20261227_121550`：118/120 = 98.33%（cited 91.67%/82.5%）；持平（0pt，按新门槛无需 repeat） | before `ood_runs/20261227_112713`：36/36 = 100%（cited 88.89%/80.79%）；after `ood_runs/20261227_122456`：36/36 = 100%（cited 88.89%/81.81%）；持平 | **adopt [observe]**：保留并提交 `skills/crypto_cipher/{playbook.md,skill.json}`；0pt 持平按采纳门槛标 `[observe]`，已加入下轮复核清单；提案与草案留档 |
 
 ### Proposal 01 details (rejected cycle)
 
@@ -76,9 +87,12 @@ and contain no task-specific entity names, answers, or task IDs.
     - OOD probe `ood_runs/20261227_122439` (o_w01) 1/1; full before `20261227_112713`
       36/36 = 100% (cited 88.89%, coverage 80.79%) → after `20261227_122456` 36/36 = 100%
       (cited 32/36 = 88.89%, coverage 81.81%); delta 0pt.
-- **Decision: adopt**. Skill change and proposal package are committed; the new threshold
-  rule and failure subtype evidence are recorded in the table above. Official API latency
-  is not extrapolated to online serving.
+- **Decision: adopt [observe]**. Skill change and proposal package are committed; the new threshold
+  rule and failure subtype evidence are recorded in the table above. Because heldout/OOD gains were
+  0pt (ties only), the 2026-12-27 adoption gate requires the `[observe]` tag and a next-round recheck:
+  it is on the "Next-round review checklist" above (re-run heldout/OOD when balance allows; rollback
+  on a repeat-2 mean drop >0.5pt or single-run >1-task drop with OOD not improving). Official API
+  latency is not extrapolated to online serving.
 
 ### P0-C G5 Best-of-N=3（2026-12-27，部分完成：余额 402 中断）
 

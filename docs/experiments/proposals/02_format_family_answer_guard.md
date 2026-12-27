@@ -35,6 +35,19 @@ Append to `## anti_patterns`:
   under the updated decision rule: rollback if `--repeat 2` mean drop >0.5pt, OR single-run drop >1 task
   (>0.83pt at n=120) with OOD not improving/dropping; a single-run 1-task difference requires one
   `--repeat` rerun before adjudication.
+- Adoption gate (updated 2026-12-27): adopt only when results do not regress AND either (a) a measurable
+  gain is observed on heldout/OOD or another tracked metric, or (b) a risk rationale is written down and
+  the decision is tagged `[observe]` for next-round recheck. Zero-gain adopts are marked `[observe]`
+  and added to the "Next-round review checklist".
+
+## Decision record (2026-12-27)
+
+- Decision: **adopt [observe]** — heldout 118/120 → 118/120, OOD 36/36 → 36/36 (0pt gain; no regression).
+- Evidence of no-regression: replay 11/11; skill_lint 0 errors; heldout/OOD deltas 0pt.
+- Risk rationale: generic format/whitespace guidance only touches the crypto_cipher playbook and synced
+  skill.json fields; no prompt/runtime changes, no task-specific content.
+- `[observe]`: re-run heldout/OOD in the next balance-available round and keep/rollback per the rollback
+  threshold (repeat-2 mean drop >0.5pt, or single-run >1-task drop with OOD not improving).
 
 ## Draft playbook
 

@@ -298,6 +298,22 @@ Append to `## anti_patterns`:
   under the updated decision rule: rollback if `--repeat 2` mean drop >0.5pt, OR single-run drop >1 task
   (>0.83pt at n=120) with OOD not improving/dropping; a single-run 1-task difference requires one
   `--repeat` rerun before adjudication.
+- Adoption gate (updated 2026-12-27): adopt only when results do not regress AND either (a) a measurable
+  gain is observed on heldout/OOD or another tracked metric, or (b) a risk rationale is written down and
+  the decision is tagged `[observe]` for next-round recheck. A zero-gain adopt (for example ties only)
+  MUST be marked `[observe]` and added to the "Next-round review checklist"; otherwise it is not adopted.
+
+## Adoption decision template
+
+- Decision: `adopt` | `adopt [observe]` | `reject (rollback)`
+- Evidence of no-regression: <heldout/OOD deltas and replay/lint>
+- Gain or risk rationale: <measurable gain, or why the change is still safe despite 0 gain>
+- If `[observe]`: add an item to the "Next-round review checklist" below (recheck metric + rollback condition).
+
+## Next-round review checklist
+
+- [ ] Every `[observe]` proposal re-run on heldout/OOD (or the metric named in its rationale) and marked
+  keep/rollback in the proposal log table.
 
 ## Draft playbook
 
