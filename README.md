@@ -75,10 +75,12 @@ python agent.py --baseurl <url> --key <token> prompt "<task>"
 | `HB_PLAN` | Phase 1 Planner：未设置时 medium/hard 开启、simple 跳过；`1` 全题开启；`0` 关闭 |
 | `HB_VERIFY` | Phase 1 Verifier：默认开启，`0` 全局关闭（触发条件：label medium/hard、候选 warnings、此前 gate_retry） |
 | `HB_SAMPLES` | Phase 1 Best-of-N 样本数（1–5）；未设置时 hard 默认 3、其他 1 |
+| `HB_SAMPLES_SCOPE` | 显式 `HB_SAMPLES` 的作用范围：默认 `all`（历史语义，覆盖所有题）；`hard` 仅覆盖 hard 题，其他 label 保持 1（hard-only 口径 6×3+6×1=24 槽） |
 | `HB_MODEL_ROUTING` | Phase 1 模型/预算路由总开关，默认关闭（`1` 开启） |
 | `HB_MODEL_SMALL` / `HB_MODEL_LARGE` | 路由开启时 simple→small、hard→large，未设则沿用基础模型 |
 | `HB_ROUTED_HARD_ROUND_BONUS` / `HB_ROUTED_HARD_TIME_BONUS` | 路由开启且 hard 档时追加轮次/时间预算（默认 2 轮 / 20s） |
 | `HB_REFLECTION` / `HB_REFLECTION_MAX_ATTEMPTS` | Phase 1 Reflection 修订重试（默认开启，最多 2 次；`0` 保留旧单次 gate retry） |
+| `HB_REFUSAL_RESCUE` | 拒答救援：finalize/verify 后、gate 前，若候选为纯拒答占位且已收集证据（`evidence_count()>0`），做 1 次无工具救援调用；默认开启，`0` 关闭（保留原拒答） |
 | `HB_EVIDENCE_STORE` | Phase 3 Evidence Store：默认开，`0` 回退旧 digest/旧编号行为 |
 | `HB_CITATIONS` | T10 引用作答与自动证据映射：默认开，`0` 关闭（`cited_evidence_rate` 回退为仅结构化输出引用） |
 | `HB_CITE_RECALL` | P0-3 引用召回放宽：默认开（关键 token ≥60% 且 ≥2 个，或数值/URL/保守数值聚合命中即引用）；`0` 回退旧的“全部 token 独立出现”严格匹配 |
@@ -99,7 +101,7 @@ python agent.py --baseurl <url> --key <token> prompt "<task>"
 python -m unittest discover -s tests
 ```
 
-当前测试数：以 `python -m unittest discover -s tests` 实跑输出为准，当前为 **292**（`tests/test_agent_core.py` + `tests/test_invariants.py` + `tests/test_sandbox_paths.py` + `tests/test_structured_finalizer.py` + `tests/test_contract_model.py` + `tests/test_report_metrics.py` + `tests/test_skill_lint.py` + `tests/test_run_heldout.py` + `tests/test_verify_live_web.py` + `tests/test_aggregate_runs.py` + `tests/test_contract_audit.py` + `tests/test_phase1_plan_verify.py` + `tests/test_label_distribution.py` + `tests/test_phase2_fixes.py` + `tests/test_verifier_probe.py` + `tests/test_phase3_evidence_store.py` + `tests/test_phase3_citations.py` + `tests/test_phase4_citations_verify.py` + `tests/test_phase4_tools.py` + `tests/test_answer_audit.py` + `tests/test_phase5_citations_recall.py` + `tests/test_failure_miner.py` + `tests/test_playbook_propose.py`）。
+当前测试数：以 `python -m unittest discover -s tests` 实跑输出为准，当前为 **300**（`tests/test_agent_core.py` + `tests/test_invariants.py` + `tests/test_sandbox_paths.py` + `tests/test_structured_finalizer.py` + `tests/test_contract_model.py` + `tests/test_report_metrics.py` + `tests/test_skill_lint.py` + `tests/test_run_heldout.py` + `tests/test_verify_live_web.py` + `tests/test_aggregate_runs.py` + `tests/test_contract_audit.py` + `tests/test_phase1_plan_verify.py` + `tests/test_label_distribution.py` + `tests/test_phase2_fixes.py` + `tests/test_verifier_probe.py` + `tests/test_phase3_evidence_store.py` + `tests/test_phase3_citations.py` + `tests/test_phase4_citations_verify.py` + `tests/test_phase4_tools.py` + `tests/test_answer_audit.py` + `tests/test_phase5_citations_recall.py` + `tests/test_failure_miner.py` + `tests/test_playbook_propose.py`）。
 
 一键检查（py_compile + unittest + skill_lint + 提示词/术语门禁 + ruff）：
 
@@ -123,16 +125,17 @@ powershell -ExecutionPolicy Bypass -File scripts/check.ps1
 
 | 评测/实验 | n | 成绩 | 成功率 | 关键细节 |
 |---|---:|---|---:|---|
-| heldout-v2 | 120 | 118–120/120（最新 118/120） | 98.33% | 引用 cited 91.67% / coverage 82.5%；2 失败为 retrieval_miss |
-| OOD 分布外 | 36 | 35–36/36（最新 36/36） | 100% | 引用 cited 88.89% / coverage 81.81% |
+| heldout-v2 | 120 | 117–120/120（最新两次 repeat 均 117/120） | 97.50%（高 98.33%） | 最新引用 cited 86.7% / 89.2%（均 ≥85%）/ coverage 76.35%、80.97%；未达 ≥118/120 目标 1 题：w15 数值错（基线亦失败）、f04/f05 fallback_abstain、r08 前缀格式；详见 Phase 6 P1-1 |
+| OOD 分布外 | 36 | 35–36/36（最新 36/36） | 100% | 最新引用 cited 88.89% / coverage 79.17%；health 全绿 |
 | hard-v1 | 42 | 38/42 基线（draft 参考） | 90.48% | GT 已知问题 2 题：h_t05、h_k04 suspect（见 `evals/diagnostics/hard_v1_known_issues.md`），不改冻结集 |
 | hard-v2 冻结卷 | 42 | 37/42（校准 2） | 88.10% | audit 发现 1 题 suspect：h2_k04；冻结文件只读 |
 | hard2_ab G1 baseline | 12 | 12/12 | 100% | 1 sample，关闭 plan/verify/reflection；子集非冻结 |
 | hard2_ab G4 校准前 v5 | 12 | 11/12 | 91.67% | revise 10（9 误伤）/ pass 2，corrected_used 0 |
 | hard2_ab G4 校准后 v6 | 12 | 10/12 | 83.33% | revise 0 / pass 12（2 warnings），corrected_used 0；失败为模型拒答 |
+| hard2_ab G4 校准 + 拒答救援 v7 | 12 | 11/12 | 91.67% | hard 5/6、medium 6/6；verify pass 11 / revise 1（corrected_used 1）；rescue 触发 1 / 接受 0 / 救回 0（`h2_w01` 仍拒答）；avg_elapsed 30.692s |
 | hard2_ab 线上剖面 | 12 | 10/12 | 83.33% | `HB_MAX_ROUNDS=9` 等紧预算（模拟线上轮次/墙钟，非线上实测）；官方 API 耗时不可外推线上 |
-| 提案闭环 01 / 02 | 120 + 36 | 01 reject（回滚）；02 adopt | — | 02 后 heldout 118/120、OOD 36/36；引用见上；本地/官方 API 不可外推线上 |
-| G5 Best-of-N=3 | 12（有效 9） | **skipped/partial**：有效 9/9；3 题 402 无效 | — | 官方 API 余额耗尽（-0.01 CNY）中断；raw 9/12 含 3 invalid_402 不作质量口径；耗时不可外推线上 |
+| 提案闭环 01 / 02 | 120 + 36 | 01 reject（回滚）；02 adopt `[observe]` | — | 02 后 heldout 118/120、OOD 36/36；0pt 持平，进下轮复核清单；本地/官方 API 不可外推线上 |
+| G5 Best-of-N=3（hard-only） | 12（24 槽：6 hard×3 + 6 medium×1） | 11/12 | 91.67% | `HB_SAMPLES=3 HB_SAMPLES_SCOPE=hard`；hard 6/6、medium 5/6；avg_elapsed 64.788s（hard ≈3.1× G4 v7）；旧 all-scope 36 槽 run 因 402 仅作历史记录；耗时不可外推线上 |
 
 ### 首考成绩（heldout-v2）与 OOD 分布外水位
 
@@ -402,8 +405,15 @@ hard-v1 冻结卷（42 题）上按 `HB_SAMPLES=1 HB_MODEL_ROUTING=0` 实跑四�
 
 - **T16 拆 `dsh/loop.py`**：拆为 `dsh/state.py`（`RunState` + finalization/gate 工厂）与 `dsh/phases/{plan,research,finalize,verify,gate}.py` 五个 phase mixin；公共 `AgentLoop`/`run_agent`/`RunState` 及 `parse_dsml_tool_calls`/`parse_tool_arguments`/`execute_tool_calls`/`collapse_old_tool_messages`/`trim_messages` 保持 `dsh.loop` 导入兼容，`call_model`/`log` 经 `dsh.loop` 解析以保留既有测试 patch 点。`dsh/loop.py` 从 2640 行降至 **370** 行（`state.py` 103；phases plan 276 / research 732 / finalize 722 / verify 260 / gate 380）。
 - **T17 拆 `dsh/agent_contract.py`**：拆为 `contract_text.py`（228）、`output_contract.py`（400）、`uncertainty.py`（188）、`tool_result.py`（272）、`answer_gate.py`（358）；`agent_contract.py` 保留为 75 行显式 re-export 兼容层（`__all__` 保留公共 API）。纯搬移不改逻辑。
-- **验收**：`python -m unittest discover -s tests` **292 tests OK**；PS5.1 `scripts/check.ps1 -Python <3.12>` 全绿；`evals/run_eval.py` 11/11；ruff All checks passed。T16/T17 后官方 API 余额 `-0.01 CNY`（402），故两轮 heldout/OOD 模型复跑按规则 **skipped（额度不足）**，未用无效样本充数；结构与离线回放回归通过，历史最新模型成绩仍为上表 118/120 与 36/36。
-- **T18 文档与 CI**：新增 `docs/ARCHITECTURE.md`、`scripts/ci.sh`（bash：py_compile → unittest → skill_lint → 3 条 git grep 门禁 → ruff）、`.github/workflows/ci.yml`（ubuntu 跑 ci.sh + windows 跑 check.ps1，本地已校验 YAML 与 `bash scripts/ci.sh` 通过）；`evals/README.md`、`docs/experiments/README.md` 已补齐本轮记录。`evals/live_web/` 仍为 draft 不冻结。
+- **验收**：`python -m unittest discover -s tests` **300 tests OK**；`evals/run_eval.py` 11/11；ruff All checks passed。
+- **P0-1 修复 `scripts/check.ps1` 误报（真实状态）**：此前 `check.ps1` 的 forbidden symbols gate 未排除 `scripts/ci.sh`，会自命中 `scripts/ci.sh:39` 的禁词串导致 PS5.1 失败；已在该 gate 的 Paths 加 `:!scripts/ci.sh` 与 `ci.sh` 对齐。修复后 PowerShell 5.1 实跑 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\check.ps1 -Python <3.12>` 走到 `[check] ruff: ok` / `[check] all passed`；`bash scripts/ci.sh` 全绿；`.github/workflows/ci.yml` 的 windows job 运行同一 `check.ps1`、ubuntu job 运行 `ci.sh`。
+- **P0-2 拒答救援（v7）**：`HB_REFUSAL_RESCUE` 默认开（`0` 关闭）。finalize 后、gate 前若候选是拒答占位且有证据（`evidence_count()>0`），做一次无工具 model 调用（`disable_thinking=true`、`max_tokens=2048`、`timeout≤20s`、temperature 0）要求严格 JSON `{answer,evidence_ids,reason}`，`validate_answer(allow_uncertain=False)` 且非拒答且证据 id 有效才替换；结果记 `gate_report.refusal_rescue` 并由 `report_metrics.py` 汇总触发/接受/救回。单测新增 7 条，全量 300 tests OK。G4 v7 `hard2_ab_runs/20261227_134604` = **11/12（91.67%）**，但 rescue 触发 1 / 接受 0 / 救回 0（`h2_w03`/`h2_f03` 为模型自行答对，`h2_w01` 救援后仍拒答），如实不声称靠 rescue 救回。
+- **P0-3 G5 hard-only `HB_SAMPLES_SCOPE`**：默认 `all` 保持历史语义（显式 `HB_SAMPLES` 覆盖全部题）；`hard` 时显式 `HB_SAMPLES` 仅用于 hard，其余 1；不设 `HB_SAMPLES` 仍 hard→3/其他→1。单测覆盖两种语义。旧 G5 run `20261227_123218`（未设 scope，12 题×3=36 槽、后 3 题 402 无效）保留为历史记录；hard-only 全量 `20261227_135533`（24 槽）**11/12 = 91.67%**（hard 6/6、medium 5/6），avg_elapsed 64.788s（hard 99.865s ≈ 3.1× G4 v7），总成功率与 G4 v7 持平、性价比不划算，结论如实写入 `docs/experiments/README.md`。
+- **P0-4 提案采纳门槛**：`docs/experiments/README.md` 与 `scripts/playbook_propose.py` 模板加入 Adoption gate（不降 + 可测增益，或写明风险论证并标 `[observe]` 进下轮复核清单）；提案 02 为 0pt 持平，记录改为 **adopt `[observe]`** 并列入下轮复核清单；`tests/test_playbook_propose.py` 补断言。
+- **T18 文档与 CI**：新增 `docs/ARCHITECTURE.md`、`scripts/ci.sh`（bash：py_compile → unittest → skill_lint → 3 条 git grep 门禁 → ruff）、`.github/workflows/ci.yml`（ubuntu 跑 ci.sh + windows 跑修好的 check.ps1，本地已校验 YAML 与 `bash scripts/ci.sh` 通过）；`evals/README.md`、`docs/experiments/README.md` 已补齐本轮记录。`evals/live_web/` 仍为 draft 不冻结（blocked by owner）。P1-2 拆 `dsh/answer.py` 为可选高风险项，本轮未做（保持 1190 行单文件以免引入回归风险）。
+- **P1-1 模型回归（T16/T17 + v6 + 提案 02 后）**：先探活 1 题（heldout `w01` 1/1、OOD `o_w01` 1/1），官方 API `deepseek-flash` `--parallel 1`：
+  - OOD `ood_runs/20261227_141933`：**36/36 = 100%**，cited 32/36 = 88.89%（≥85%），coverage 79.17%，avg_rounds 3.75、avg_elapsed 4.515s，health 全绿 → 不回归。
+  - heldout `heldout_runs/20261227_140935`：**117/120 = 97.50%**，cited 104/120 = 86.67%（≥85%），coverage 76.35%，avg_elapsed 4.302s；失败 `w15`（341.0 vs 328.5，基线 `121550` 同一题亦失败）、`f04`/`f05`（read_file timeout 无证据 → `无法确定` fallback_abstain，rescue 记 `no_evidence`）。因单次差 1 题按新门槛补一次 repeat（`heldout_runs/20261227_142225`）：**117/120 = 97.50%**，cited 107/120 = 89.17%，coverage 80.97%，avg_elapsed 3.719s；失败 `w15`、`f04`（同上）、`r08`（输出前缀「取到红球的概率是 2/5」exact 不中）。**如实结论：OOD 与引用（≥85%）达标；heldout 两次均 117/120，低于 ≥118/120 目标 1 题（−0.83pt），未完全确认不回归**；失败集中在既有数值错与工具超时/格式随机波动，未发现 T16/T17 重构或拒绝救援逻辑导致的确定性回归；未挑单次结果粉饰，保留全部 run 目录。官方 API 耗时不可外推线上。
 
 ## Known limitations
 

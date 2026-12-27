@@ -51,6 +51,17 @@ Verify
       -> optional _reflection_after_verify() only when a real revise is actionable
   |
   v
+Refusal rescue (after verify, before gate)
+  --run_refusal_rescue(): HB_REFUSAL_RESCUE default on; only if candidate is a pure
+      abstention AND evidence_count() > 0; one tool-less call
+      (max_tokens=2048, timeout<=20s, temperature=0, tool_choice=none,
+       thinking disabled, budget<6s -> skipped_budget)
+      -> strict JSON {answer, evidence_ids, reason}
+      -> accept only if validate_answer(allow_uncertain=False) passes, answer is not
+         a refusal, and evidence IDs exist; else keep original refusal
+      -> gate_report.refusal_rescue={triggered, accepted, rescued_answer, reason}
+  |
+  v
 Gate
   --run_final_gate(): final validation/retry/fallback and citation/evidence
      coverage report; HB_RESULT three-line output contract
@@ -70,7 +81,7 @@ _copy_debug_artifacts() + _collect_outputs() -> trace/summary/evidence_store
 | `dsh/phases/research.py` | `ResearchPhaseMixin` + DSML parsing, tool-call execution, output compression/collapse/trim helpers. |
 | `dsh/phases/finalize.py` | `FinalizePhaseMixin`: gate submission, finalizer calls/fallbacks, finalization stats, pending images. |
 | `dsh/phases/verify.py` | `VerifyPhaseMixin`: verifier v6 call/guard and reflection path. |
-| `dsh/phases/gate.py` | `GatePhaseMixin`: final gate retry, unresolved fallbacks, finish gate. |
+| `dsh/phases/gate.py` | `GatePhaseMixin`: refusal rescue (post-verify/pre-gate), final gate retry, unresolved fallbacks, finish gate. |
 | `dsh/agent_contract.py` | Compatibility re-export layer for the original public contract API. |
 | `dsh/output_contract.py` | `OutputContract`, `derive_output_contract`, `contract_needs_model`, `normalize_cjk_variants`. |
 | `dsh/answer_gate.py` | `validate_answer`, numeric/arrow checks, `answer_evidence_overlap`, JSON schema and task-constraint helpers. |
@@ -98,6 +109,8 @@ _copy_debug_artifacts() + _collect_outputs() -> trace/summary/evidence_store
 | `HB_VERIFY_REVISE_GUARD` | `1` | v6 guard: revise only with validated `corrected` or direct evidence/task contradiction; evidence-insufficient -> pass+warning; no-corrected revise skips reflection. | `0` restores legacy fail-closed revise/reflection behavior. |
 | `HB_REFLECTION` | `1` | Enable reflection after actionable verify revise. | `HB_REFLECTION=0`; `HB_REFLECTION_MAX_ATTEMPTS` default 2 (clamped 1-2). |
 | `HB_SAMPLES` | unset (hard 3, others 1) | Override Best-of-N sample count (clamped 1-5). | Unset uses hard=3/other=1; `HB_SAMPLES=1` disables multi-sample. |
+| `HB_SAMPLES_SCOPE` | `all` | Scope of an explicit `HB_SAMPLES` override: `all` keeps historical behavior (all tasks); `hard` applies the override only to hard tasks, others stay 1 (G5 hard-only = 6×3 + 6×1 = 24 slots). | Unset/`all` legacy; with `HB_SAMPLES` unset scope has no effect (hard 3 / others 1). |
+| `HB_REFUSAL_RESCUE` | `1` | Post-verify/pre-gate refusal rescue: one tool-less call when candidate is a pure refusal placeholder and evidence exists; accepts only validated non-refusal answer with valid evidence IDs. | `HB_REFUSAL_RESCUE=0` skips rescue (records reason `disabled`) and keeps original candidate. |
 | `HB_EVIDENCE_STORE` | `1` | Structured evidence store with IDs/fields and `evidence_store.json`. | `0` restores legacy digest/no-store behavior. |
 | `HB_CITATIONS` | `1` | Automatic/direct-path evidence citations. | `0` disables automatic citation injection. |
 | `HB_CITE_RECALL` | `1` | Relaxed evidence matching (key-token >=60% with >=2 tokens, numeric/URL hit, conservative aggregates). | `0` restores strict all-token boundary matching. |
@@ -117,16 +130,20 @@ All model runs below use the official DeepSeek API `deepseek-flash` with
 
 | Suite / config | n | Success | avg rounds | Avg tokens / total tokens | Avg elapsed (official API) |
 |---|---:|---:|---:|---:|---:|
-| heldout-v2 (latest after proposal 02) | 120 | 118/120 = 98.33% | 3.60 | 11,310.4 / 1,357,246 | 4.152s |
-| OOD (latest after proposal 02) | 36 | 36/36 = 100% | 3.694 | 11,852.8 / 426,699 | 4.551s |
+| heldout-v2 (after proposal 02, `20261227_121550`) | 120 | 118/120 = 98.33% | 3.60 | 11,310.4 / 1,357,246 | 4.152s |
+| heldout-v2 P1-1 regression repeat 1 (`20261227_140935`) | 120 | 117/120 = 97.50% | 3.525 | 11,173.5 / 1,340,823 | 4.302s |
+| heldout-v2 P1-1 regression repeat 2 (`20261227_142225`) | 120 | 117/120 = 97.50% | 3.5 | 10,978.7 / 1,317,442 | 3.719s |
+| OOD (after proposal 02, `20261227_122456`) | 36 | 36/36 = 100% | 3.694 | 11,852.8 / 426,699 | 4.551s |
+| OOD P1-1 regression (`20261227_141933`) | 36 | 36/36 = 100% | 3.75 | 12,095.6 / 435,440 | 4.515s |
 | hard-v2 calibration 1 (G1 draft) | 42 | 38/42 = 90.48% | 8.86 | 52,139.5 / 2,189,860 | 22.79s |
 | hard-v2 calibration 2 (frozen) | 42 | 37/42 = 88.10% | 19.62 | 174,103.3 / 7,312,338 | 52.51s |
 | hard2_ab G1 baseline | 12 | 12/12 = 100% | 13.333 | 108,459.3 / 1,301,512 | 25.999s |
 | hard2_ab G4 v6 (calibrated) | 12 | 10/12 = 83.33% | 12.833 | 115,424.6 / 1,385,095 | 31.214s |
+| hard2_ab G4 v7 (calibrated + refusal rescue) | 12 | 11/12 = 91.67% | 13.417 | 118,474.2 / 1,421,691 | 30.692s |
 | hard2_ab online tight profile | 12 | 10/12 = 83.33% | 10.583 | 89,916.6 / 1,078,999 | 32.492s |
-| hard2_ab G5 Best-of-N=3 | 9 valid / 12 attempted | 9/9 valid (raw 9/12 has 3 invalid_402) | 17.0 | 165,331.2 / 1,487,981 (valid 9) | 96.97s valid avg (wall 943.2s; 402 cut-off) |
+| hard2_ab G5 Best-of-N=3 (hard-only, `HB_SAMPLES_SCOPE=hard`) | 12 (6 hard×3 + 6 medium×1 = 24 slots) | 11/12 = 91.67% (hard 6/6, medium 5/6) | 11.0 | 95,776.2 / 1,149,314 | 64.788s (wall 777.7s; hard 99.865s ≈ 3.1× G4 v7) |
 
-G5 note: explicit `HB_SAMPLES=3` overrode all 12 tasks in current code (36 sample slots, not hard-only 24); the last 3 tasks hit HTTP 402 Insufficient Balance (balance `-0.01 CNY`), so full G5 is skipped/partial and invalid tasks are not counted as quality outcomes. Official/local API latency is not extrapolated to online serving.
+G5 note: explicit `HB_SAMPLES=3` with `HB_SAMPLES_SCOPE=hard` enables 3 samples only on the 6 hard tasks and keeps the 6 medium tasks at 1 (24 slots; `samples_total=18` counts only the 6×3 multi-sample tasks). Full run `evals/hard2_ab_runs/20261227_135533` completed without 402. History: the earlier run `20261227_123218` set explicit `HB_SAMPLES=3` without `HB_SAMPLES_SCOPE` (legacy `all` scope), so all 12 tasks got 3 samples (36 slots) and the last 3 tasks hit HTTP 402; that partial run is kept only as history. Latest model regression runs: see README score table. Official/local API latency is not extrapolated to online serving.
 
 Budget levers: round caps + soft/hard deadlines + task complexity budgets + planner
 numeric guardrail + evidence compression; token costs are dominated by long

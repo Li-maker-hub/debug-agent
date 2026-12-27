@@ -107,3 +107,48 @@ and contain no task-specific entity names, answers, or task IDs.
 | G5 `20261227_123218` 有效题 | 9 | **9/9 = 100%** | 5/5（file hard 因 402 无效；medium 4/4） | 17.0（hard 17.4 / medium 16.5） | 165,331.2 / 1,487,981（hard 169,257 / medium 160,424） | 96.97s（hard 97.65 / medium 96.12；raw wall 943.2s） | 12/12 启用 ×3，共 36 槽；majority 9/9；selected_index 1=8、2=1；7 题三样本答案一致、2 题两值 |
 
 - **结论如实写**：G5 全量 12 题因 API 余额耗尽**未完成，full G5 口径为 skipped/partial（9 题有效 + 3 题 invalid_402）**，不能把 raw `9/12=75%` 当作质量结果（其中 3 个是 402 无效样本），也无法给出完整 12 题 hard/medium 对比或 Best-of-N 的稳健结论。有效 9 题全部通过（含 4 个 medium、5 个 hard），相对 G4 单样本并不显示 hard 明确加分；成本上有效题平均耗时 96.97s vs G4 31.21s（约 3.1×）、平均 Token 165,331 vs 115,425（约 +43%），且显式 `HB_SAMPLES=3` 实测对全部题生效（36 槽），性价比不佳。需等账号充值/额度恢复后，按 hard-only 语义（不显式给 medium 设 3）重跑 G5 才能裁定。
+
+### P0-2 拒答救援（refusal rescue，2026-12-27）
+
+- **实现**：`dsh/answer.py::is_refusal_candidate` 识别纯拒答占位（含 `无法确定`/`不确定`/`unknown`/`unable to determine.`，混合多字段答案不误判）；`GatePhaseMixin._run_refusal_rescue` 在 `_finalize` 的 `_run_verify_phase()` 之后、`_run_final_gate()` 之前执行。触发条件：`HB_REFUSAL_RESCUE` 默认开且候选为拒答占位且 `WorkingMemory.evidence_count() > 0`；最多 1 次无工具 model 调用（`max_tokens=2048`、`timeout≤20s`、`temperature=0`、`tool_choice=none`、`disable_thinking=true`，预算 <6s 记 `skipped_budget`），输入题面 + `build_revision_plan("refusal",...)` + `memory.digest`（保留 E ids）+ 原候选，要求严格 JSON `{answer, evidence_ids, reason}`。结果必须过 `validate_answer(..., allow_uncertain=False)` 且非拒答、且 evidence_ids 有效才替换 `st.answer` 并清理旧 structured payload；其余保留原拒答。报告写入 `gate_report.refusal_rescue={triggered,accepted,rescued_answer,reason}`、trace 事件、summary，并由 `scripts/report_metrics.py` 汇总触发/接受/救回题数。开关 `HB_REFUSAL_RESCUE=0` 可关闭；单测新增 7 条（有证据采用并过 gate、无证据不触发、仍拒答保留、非法 JSON 保留、开关关闭跳过、预算不足 skipped_budget、拒答判定变体），全量 **300 tests OK**。
+- **G4 v7 实跑（官方 API `deepseek-flash`，`--parallel 1`，探活后全量）**：run `evals/hard2_ab_runs/20261227_134604`，**11/12 = 91.67%**（hard 5/6、medium 6/6）；故障 `h2_w01`（web hard，模型拒答 `无法确定`，rescue 触发后仍拒答 `still_refusal`，未接受）。`verify` 触发 12（pass 11 / revise 1），`corrected_used=1`（`h2_t03` 校验 revise：候选附带了多余数值，修正为纯封签串）；rescue 触发 1 / 接受 0 / 救回 0（仅 `h2_w01` 触发）；avg_rounds 13.417，avg_tokens 118,474.2 / 总 1,421,691，avg_elapsed 30.692s / wall 368.547s。
+- **对照表**：
+
+| 组 | run | 成功率 | hard / medium | avg_rounds | 平均 Token / 总 Token | 平均耗时 | verify / rescue |
+|---|---|---:|---|---:|---:|---:|---|
+| G1 baseline | `20261227_101702` | 12/12 = 100% | 6/6 / 6/6 | 13.333 | 108,459.3 / 1,301,512 | 25.999s | plan/verify/reflection 关闭；无 rescue |
+| G4 v6 | `20261227_120222` | 10/12 = 83.33% | 6/6 / 4/6 | 12.833 | 115,424.6 / 1,385,095 | 31.214s | pass 12 / revise 0；`h2_w03`、`h2_f03` 拒答 |
+| **G4 v7** | **`20261227_134604`** | **11/12 = 91.67%** | **5/6 / 6/6** | **13.417** | **118,474.2 / 1,421,691** | **30.692s** | **verify pass 11 / revise 1（corrected_used 1）；rescue 触发 1 / 接受 0 / 救回 0** |
+
+- **结论如实写**：G4 v7 达到 **≥11/12** 目标且 avg_elapsed 较 v6 下降（31.214s → 30.692s）；但本轮 `h2_w03`/`h2_f03` 是模型自行答对（未触发 rescue），唯一拒答题 `h2_w01` 的 rescue 仍返回拒答（`still_refusal`），所以 **rescue 触发 1 / 接受 0 / 救回 0**，不能声称已靠 rescue 救回题目。前序探活 `h2_w03`/`h2_f03` 曾触发 rescue，但模型在无工具条件下拒绝或输出被 2048 token 耗尽（`invalid_json`）；S2 封签类题需要先由 research 工具算出封签，单靠无工具 rescue 无法可靠心算。已保留失败 run 目录和历史 probe，不用无效样本充数；官方 API 耗时不可外推线上。
+
+### P0-3 `HB_SAMPLES_SCOPE` 与 G5 hard-only 补跑（2026-12-27）
+
+- **语义**：`dsh/plan_verify.py::resolve_sample_count(label)` 与 `sample_scope_is_hard_only()` 新增 `HB_SAMPLES_SCOPE`（默认 `all`）。`all` 保持历史语义：显式 `HB_SAMPLES` 覆盖所有题目；`hard`：显式 `HB_SAMPLES` 只用于 hard 题，其余题固定 1；未设 `HB_SAMPLES` 时仍为 hard→3、其他→1（`HB_SAMPLES_SCOPE` 不生效）。单测 `tests/test_phase1_plan_verify.py::BestOfNTests.test_samples_scope_hard_only_keeps_non_hard_at_one` 覆盖 `all`/`hard` 两种语义。
+- **历史偏差记录**：旧 G5 run `20261227_123218` 显式 `HB_SAMPLES=3` 未设 `HB_SAMPLES_SCOPE`，按历史语义覆盖全部 12 题（`samples_enabled_tasks=12/12`、`samples_total=36`），不是 hard-only 的 24 槽；该 run 后 3 题遇 402 无效，故只保留作历史记录（不作为 hard-only 口径）。
+- **hard-only 探活**：`evals/hard2_ab_runs/20261227_135255`（`--only h2_c01`，env `HB_SAMPLES=3 HB_SAMPLES_SCOPE=hard HB_PLAN=1 HB_VERIFY=1 HB_REFLECTION=1 HB_MODEL_ROUTING=0`）1/1 成功，samples 启用 1/1 ×3，确认 scope 生效。
+- **hard-only 全量**：`evals/hard2_ab_runs/20261227_135533`（13:55:33–14:08:30，wall 777.672s，官方 API `deepseek-flash` `--parallel 1` `--timeout 200`）。总槽 = 6 hard×3 + 6 medium×1 = 24；metrics `samples_enabled_tasks=6/12`、`samples_total=18`（仅统计启用多采样的 6 道 hard×3；medium 单样本不纳入该字段），health ok（timeouts/format_errors/crashes=0），无 402。
+
+| 组 | run | 成功率（总 / hard / medium） | avg_rounds | 平均 Token / 总 Token | 平均耗时 / wall | samples 触发/选择 | verify / rescue |
+|---|---|---|---|---|---|---|---|
+| G4 v7（单样本） | `20261227_134604` | 11/12 = 91.67%（hard 5/6、medium 6/6） | 13.417（hard 14.0 / medium 12.833） | 118,474.2 / 1,421,691（hard 128,972.3 / medium 107,976.2） | 30.692s / 368.5s（hard 32.33s / medium 29.055s） | 0/12 启用，1 sample/task | pass 11 / revise 1；rescue 触发 1 / 接受 0 / 救回 0 |
+| **G5 hard-only** | **`20261227_135533`** | **11/12 = 91.67%（hard 6/6、medium 5/6）** | **11.0（hard 13.5 / medium 8.5）** | **95,776.2 / 1,149,314（hard 125,741.2 / medium 65,811.2）** | **64.788s / 777.7s（hard 99.865s / medium 29.711s）** | **6/12 启用 ×3；实际槽 24；majority 6/6，selected_index=1 6/6；5 道 hard 三样本一致；h2_w01 样本为 [正确, `无法确定`, 正确]（2:1 多数选回正确）** | pass 12 / revise 0；rescue 触发 0 / 接受 0 / 救回 0 |
+
+- **逐题差异**：G5 唯一失败为 medium `h2_c03`，单样本输出 `4MOE8BOF:6` 缺 `S2:` 前缀（`wrong_answer`），G4 v7 该题正确；G4 v7 唯一失败 hard `h2_w01` 在 G5 中由 3 样本多数（2/3 正确）救回。即 hard 6/6 vs 5/6（+1 题）、medium 5/6 vs 6/6（−1 题），总成功率持平 11/12。
+- **成本**：hard-only 总槽 24 相比旧 all-scope 36 槽省 12 槽（−33%）；相比 G4 单样本（12 槽）多 12 槽。G5 总平均耗时 64.788s vs G4 30.692s（2.11×；hard 99.865s vs 32.33s ≈ 3.09×，medium 29.711s 与 29.055s 基本持平），wall 777.7s vs 368.5s（2.11×）。Token 总量反而 1,149,314 vs 1,421,691（−19.2%），主因 G4 v7 的 `h2_w01` 单样本拒答走了 28 轮 / 273,036 tokens，而 G5 的 hard 平均 125,741 tokens 与 G4 hard 128,972 基本持平（−2.5%）；按同口径 hard token 成本并未因 3 样本暴涨，但耗时约 3.1×。
+- **结论如实**：hard-only Best-of-N 在 hard 上 6/6（救回 G4 v7 唯一失败的 `h2_w01`，靠 3 样本多数而非拒答救援），但 medium `h2_c03` 单样本格式退化使总数打平 11/12；成本上 hard 耗时约 3.1×、整体 2.11×，**对总分无净收益，性价比不划算**，不建议默认开启；仅当只关心 hard 子集时可考虑。官方 API 耗时不可外推线上。
+
+### P0-1 / P0-4 收尾与真实 CI 状态（2026-12-27）
+
+- **P0-1 `scripts/check.ps1` 误报修复**：forbidden symbols gate 的 Paths 此前未排除 `scripts/ci.sh`，PS5.1 实跑会在 `scripts/ci.sh:39` 自命中并失败（README 早先“check.ps1 全绿”因此不实）。已在 `scripts/check.ps1` 加 `:!scripts/ci.sh` 与 `scripts/ci.sh` 的 git grep 排除对齐；修复后 PowerShell 5.1 实跑走到 `[check] ruff: ok` 与 `[check] all passed`，`bash scripts/ci.sh` 同样全绿，`.github/workflows/ci.yml` 的 ubuntu job 跑 `ci.sh`、windows job 跑 `check.ps1`。
+- **P0-2 拒答救援补记**：`HB_REFUSAL_RESCUE` 默认开（`0` 关闭）；G4 v7 `20261227_134604` 11/12（91.67%），rescue 触发 1 / 接受 0 / 救回 0（`h2_w01` 仍拒答），`h2_w03`/`h2_f03` 是模型自行答对而非被救援；单测 7 条，全量 300 tests OK。详见上节。
+- **P0-4 采纳门槛加强**：`scripts/playbook_propose.py` 生成模板新增 Adoption gate（adopt 须“不降 + 可测增益”，或写明风险论证并标 `[observe]` 进下轮复核清单）与 Next-round review checklist；`docs/experiments/README.md` 验证链第 4 条同步，并在“Next-round review checklist”列出提案 02 的下轮复核（heldout/OOD 重复 run，若 repeat-2 均值降 >0.5pt 或单次 >1 题且 OOD 不升则回滚）。提案 02 的 Adoption decision 标 `adopt [observe]`（0pt 持平），提案记录表已同步；`tests/test_playbook_propose.py` 补对应断言。
+- **live_web**：`evals/live_web/` 仍为 draft，等待主人签核后冻结 v1；本轮不计分、不跑模型。
+
+### P1-1 模型回归（T16/T17 + v6 + 提案 02 后，2026-12-27）
+
+- **探活**：官方 API `deepseek-flash` `--parallel 1`，先各探活 1 题：heldout `w01`（`heldout_runs/20261227_140923` 1/1）、OOD `o_w01`（`ood_runs/20261227_141920` 1/1）。
+- **OOD**：`evals/ood_runs/20261227_141933`（36/36 = **100%**，cited 32/36 = **88.89%** ≥85%，coverage 79.17%，avg_rounds 3.75，avg_tokens 12,095.6 / 总 435,440，avg_elapsed 4.515s / wall 163.0s；health 全绿，failure 全 0，rescue 触发 0）→ 不回归。
+- **heldout**：`evals/heldout_runs/20261227_140935` = **117/120 = 97.50%**（cited 104/120 = 86.67%，coverage 76.35%，avg_rounds 3.525，avg_tokens 11,173.5 / 总 1,340,823，avg_elapsed 4.302s / wall 517.7s；failure retrieval_miss 1 + gate_false_reject 2；rescue 触发 0 / `no_evidence` 2；verify pass 6）。失败：`w15`（341.0 vs 328.5，基线 `121550` 同题亦失败）、`f04`/`f05`（read_file timeout 无证据 → `无法确定`，fallback_abstain）。
+- **按新门槛补 repeat 2**：`evals/heldout_runs/20261227_142225` = **117/120 = 97.50%**（cited 107/120 = 89.17%，coverage 80.97%，avg_rounds 3.5，avg_tokens 10,978.7 / 总 1,317,442，avg_elapsed 3.719s / wall 447.75s；failure retrieval_miss 1、gate_false_reject 1、wrong_answer 1；rescue 触发 0；verify pass 4）。失败：`w15`（同）、`f04`（同）、`r08`（输出「取到红球的概率是 2/5」带前缀，exact 不中）。
+- **结论如实**：OOD 100%（≥35/36）与引用 ≥85% 均达标；heldout 两次 repeat 均 **117/120**，比基线 `121550` 的 118/120 低 1 题（−0.83pt），**未完全达到 ≥118/120 验收线**。失败为既有数值误差（w15 基线已错）与 read_file 超时/格式波动，未见 T16/T17 重构或拒答救援导致的功能性回归；按新门槛单次 1 题差已用 repeat 2 复核（均值仍 117）；不挑结果、全部 run 目录保留。P1-2 拆 `dsh/answer.py` 风险大可做可不做，本轮未做（保持原文件）。`.github/workflows/ci.yml` 的 windows job 运行修复后的 `./scripts/check.ps1 -Python python`，ubuntu job 运行 `bash scripts/ci.sh`，本地两平台脚本均已实跑通过。官方 API 耗时不可外推线上。

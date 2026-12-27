@@ -564,3 +564,19 @@ python run_real_eval.py --tasks evals/hard/tasks.jsonl --answers evals/hard/answ
 - **T16/T17 纯重构**：`dsh/loop.py` 2640 → 370 行（`dsh/state.py` 103，`dsh/phases/{plan,research,finalize,verify,gate}.py`）；`dsh/agent_contract.py` 1430 → 75 行 re-export 兼容层（`contract_text.py` 228、`output_contract.py` 400、`uncertainty.py` 188、`tool_result.py` 272、`answer_gate.py` 358）。`python -m unittest discover -s tests` 292 tests OK；`evals/run_eval.py` 11/11；PS5.1 `scripts/check.ps1` 全绿；ruff ok；`bash scripts/ci.sh` 全绿。
 - **模型复跑**：T16/T17 后因 API 余额 402 未重跑 heldout/OOD（按规则 skipped，不伪造/不充数），最新模型成绩仍为 heldout 118/120（98.33%，cited 91.67%）、OOD 36/36（100%，cited 88.89%）；纯重构由全量单测与 11/11 离线回放覆盖。
 - **T18 文档/CI**：新增 `docs/ARCHITECTURE.md`、`scripts/ci.sh`、`.github/workflows/ci.yml`；`evals/live_web/` 仍 draft 不冻结。
+
+#### Phase 6 收尾：check.ps1 修复、拒答救援 v7、G5 hard-only、提案门槛与模型回归（2026-12-27）
+
+- **check.ps1 真实状态**：`scripts/check.ps1` 的 forbidden symbols gate 原未排除 `scripts/ci.sh`，PS5.1 自命中失败；加 `:!scripts/ci.sh` 后 PowerShell 5.1 实跑 `[check] ruff: ok` / `[check] all passed`，`bash scripts/ci.sh` 全绿，`.github/workflows/ci.yml` windows job 跑 `check.ps1`、ubuntu job 跑 `ci.sh`。全量 `python -m unittest discover -s tests` **300 tests OK**。
+- **P0-2 拒答救援（`HB_REFUSAL_RESCUE` 默认开，0 关闭）**：finalize 后、gate 前若候选为拒答占位且 `evidence_count()>0`，做一次无工具模型调用（`disable_thinking=true`、`max_tokens=2048`、`timeout≤20s`、temperature 0），要求严格 JSON `{answer,evidence_ids,reason}`；通过 `validate_answer(allow_uncertain=False)`、非拒答、证据 id 有效才替换。`gate_report.refusal_rescue={triggered,accepted,rescued_answer,reason}` 写入 summary/trace，`report_metrics.py` 汇总触发/接受/救回。单测 7 条。G4 v7 `hard2_ab_runs/20261227_134604` = **11/12 = 91.67%**（hard 5/6、medium 6/6；verify pass 11 / revise 1 corrected_used 1；rescue 触发 1 / 接受 0 / 救回 0，唯一失败 `h2_w01` 仍拒答 `still_refusal`）；对照：G4 v6 10/12（83.33%）、G1 12/12（100%）。不声称已靠 rescue 救回。
+- **P0-3 G5 hard-only（`HB_SAMPLES_SCOPE=hard`）**：旧 run `20261227_123218`（未设 scope，12 题×3=36 槽，后 3 题 402 无效）保留为历史；新探活 `20261227_135255`（h2_c01 1/1）后全量 `hard2_ab_runs/20261227_135533`（24 槽：6 hard×3 + 6 medium×1）：**11/12 = 91.67%**（hard 6/6、medium 5/6）；metrics `samples_enabled_tasks=6/12`、`samples_total=18`（仅多采样 hard 任务计数），majority 6/6、selected_index=1 6/6，5 道 hard 三样本一致，`h2_w01` 样本 [正确, 无法确定, 正确] 2:1 选回正确（救回 G4 v7 唯一失败题），但 medium `h2_c03` 单样本缺 `S2:` 前缀变 wrong_answer；avg_rounds 11.0、avg_tokens 95,776.2 / 总 1,149,314、avg_elapsed 64.788s / wall 777.7s（vs G4 v7 30.692s / 368.5s；hard 99.865s ≈ 3.09×）。总成功率持平、hard 耗时约 3.1×，性价比不划算，不建议默认开启。
+- **P0-4 提案门槛**：Adoption gate 要求“不降 + 可测增益，或风险论证 + `[observe]` + 下一轮复核清单”；提案 02 0pt 持平改标 `adopt [observe]` 并入下轮复核；`tests/test_playbook_propose.py` 补断言。
+- **P1-1 模型回归（常规配置，官方 API `--parallel 1`）**：探活 heldout `w01`（`heldout_runs/20261227_140923` 1/1）、OOD `o_w01`（`ood_runs/20261227_141920` 1/1）。
+
+| 集合 | run | 成功率 | cited / uncited | cited_evidence_rate | avg coverage | avg_rounds | 平均 Token / 总 Token | avg_elapsed / wall |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| OOD | `ood_runs/20261227_141933` | **36/36 = 100%** | 32 / 4 | **88.89%** | 79.17% | 3.75 | 12,095.6 / 435,440 | 4.515s / 163.0s |
+| heldout-v2（repeat 1） | `heldout_runs/20261227_140935` | 117/120 = 97.50% | 104 / 16 | 86.67% | 76.35% | 3.525 | 11,173.5 / 1,340,823 | 4.302s / 517.7s |
+| heldout-v2（repeat 2） | `heldout_runs/20261227_142225` | 117/120 = 97.50% | 107 / 13 | 89.17% | 80.97% | 3.5 | 10,978.7 / 1,317,442 | 3.719s / 447.75s |
+
+- **结论如实**：OOD 不回归、引用 ≥85% 达标；heldout 两次均 117/120（低于 ≥118/120 目标 1 题，−0.83pt）：失败为 `w15`（341.0 vs 328.5，基线 `121550` 亦错）、`f04`/`f05`/`r08`（read_file timeout→`无法确定` fallback_abstain、输出前缀导致 exact 不中）；rescue 均未触发（`no_evidence` 2 / `not_refusal`）。单次 1 题差已补 repeat 2 复核，不挑单次结果；未发现重构/救援导致的功能性回归，但按验收线不宣称“完全确认不回归”。P1-2 拆 `dsh/answer.py` 未做（高风险可选项）。`live_web` 仍 draft，blocked by owner 不动。官方 API 耗时不可外推线上。
