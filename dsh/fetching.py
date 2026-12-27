@@ -132,6 +132,23 @@ def merge_search_results(
     return out
 
 
+def simplify_search_query(query: str) -> str:
+    """Build a shorter fallback query: strip quotes/punctuation, cap words/chars."""
+    text = html_lib.unescape(str(query or ""))
+    text = re.sub(r"[\"'“”‘’「」『』《》【】()（）\[\]]+", " ", text)
+    text = re.sub(r"[^\w\u4e00-\u9fff]+", " ", text, flags=re.UNICODE)
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        return ""
+    if re.search(r"[\u4e00-\u9fff]", text):
+        return text[:24].strip()
+    words = text.split()
+    simplified = " ".join(words[:6])
+    if len(simplified) > 24 and len(words) == 1:
+        simplified = simplified[:24]
+    return simplified.strip()
+
+
 @dataclass
 class FetchProviders:
     """Provider health and search-result cache shared across searches."""
@@ -315,7 +332,7 @@ class FetchService:
                     all_out_parts.append(got.get(q, f"Query: {q}\n(search failed)"))
         return "\n\n".join(all_out_parts)[:12000]
 
-    def _run_search_query(self, q: str, max_results: int) -> Tuple[str, str]:
+    def _run_search_query(self, q: str, max_results: int, allow_degrade: bool = True) -> Tuple[str, str]:
         # Chinese queries: Baidu mobile (strong local snippets) + SearXNG
         # (global index) + Bing RSS. English/other queries: SearXNG plugin
         # first (real English/global results), then Bing RSS; Baidu is only
@@ -401,6 +418,13 @@ class FetchService:
                 merged = merge_search_results(q, got, order, max_results)
             except Exception as exc:
                 log(f"_run_search_query: 忽略 {type(exc).__name__}: {exc}")
+        final_q_units = content_tokens(q)
+        final_need_hits = 2 if len(final_q_units) >= 2 else 1
+        final_quality_hits = sum(
+            1 for src in merged
+            if relevance_score(q, src.get("title", ""), src.get("snippet", "")) >= final_need_hits
+        )
+        low_relevance = (not merged) or (bool(final_q_units) and final_quality_hits < 2)
         if not merged:
             text = f"Query: {q}\n(no results from available search providers)"
         else:
@@ -412,6 +436,22 @@ class FetchService:
                     f"Snippet: {src.get('snippet', '')}"
                 )
             text = "\n".join(rows)
+        if allow_degrade and settings.search_query_degrade_enabled and low_relevance:
+            degraded_q = simplify_search_query(q)
+            if degraded_q and degraded_q != q:
+                log(
+                    f"search query degraded: {q!r} -> {degraded_q!r} "
+                    f"(merged={len(merged)}, quality_hits={final_quality_hits})"
+                )
+                _dq, degraded_text = self._run_search_query(
+                    degraded_q, max_results, allow_degrade=False,
+                )
+                if degraded_text and "(no results from available search providers)" not in degraded_text:
+                    lines = degraded_text.splitlines()
+                    if lines and lines[0].startswith("Query: "):
+                        lines[0] = f"Query: {q} (degraded: {degraded_q})"
+                    return q, "\n".join(lines)[:4200]
+                log(f"search query degraded retry empty: {q!r} -> {degraded_q!r}")
         return q, text[:4200]
 
     # ----------------------------- fetch -----------------------------

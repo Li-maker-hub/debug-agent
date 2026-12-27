@@ -66,6 +66,11 @@ class Settings:
     browser_fallback_enabled: bool = field(
         default_factory=lambda: _env_bool("HB_BROWSER_FALLBACK", True)
     )
+    search_query_degrade_enabled: bool = field(
+        default_factory=lambda: _env_bool(
+            "HB_SEARCH_QUERY_DEGRADE", _env_bool("HB_QUERY_DEGRADE", True)
+        )
+    )
     apply_patch_enabled: bool = field(
         default_factory=lambda: _env_bool("HB_APPLY_PATCH", True)
     )
