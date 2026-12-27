@@ -5,6 +5,6 @@
   "description": "Keyless metasearch provider (Yandex/Mwmbl/Wikipedia backend) with JSON API; strong for English/global queries where Baidu returns noise.",
   "entrypoint": "provider.py:search",
   "trusted": true,
-  "instances": ["https://searxng.world"],
+  "instances": ["https://searxng.world", "https://searx.be", "https://opnxng.com"],
   "timeout": 9.0
 }

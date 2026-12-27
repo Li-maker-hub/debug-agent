@@ -1,0 +1,10 @@
+{
+  "name": "tavily_search",
+  "version": "1.0",
+  "type": "provider",
+  "description": "Tavily Search API provider (optional; requires TAVILY_API_KEY env).",
+  "entrypoint": "provider.py:search",
+  "trusted": true,
+  "requires_env": "TAVILY_API_KEY",
+  "timeout": 8.0
+}

@@ -8,7 +8,9 @@ agent.py without importing the rest of the agent.
 """
 from __future__ import annotations
 
+import os
 import re
+import time
 from typing import Any, Dict, List
 from urllib.parse import urlparse
 
@@ -19,7 +21,44 @@ UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
-DEFAULT_INSTANCES = ["https://searxng.world"]
+DEFAULT_INSTANCES = [
+    "https://searxng.world",
+    "https://searx.be",
+    "https://opnxng.com",
+]
+INSTANCE_COOLDOWN_S = 120.0
+_INSTANCE_COOLDOWN_UNTIL: Dict[str, float] = {}
+_NEXT_INSTANCE_INDEX = 0
+
+
+def _resolve_instances(instances: List[str] | None = None) -> List[str]:
+    """Explicit arg > SEARXNG_URL env (comma separated) > default public list."""
+    if instances:
+        raw_list = list(instances)
+    else:
+        env = (os.environ.get("SEARXNG_URL") or "").strip()
+        if env:
+            raw_list = [x.strip() for x in env.split(",") if x.strip()]
+        else:
+            raw_list = list(DEFAULT_INSTANCES)
+    out: List[str] = []
+    for base in raw_list:
+        base = str(base or "").strip().rstrip("/")
+        if base and base not in out:
+            out.append(base)
+    return out
+
+
+def _ordered_instances(instances: List[str]) -> List[str]:
+    global _NEXT_INSTANCE_INDEX
+    if not instances:
+        return []
+    now = time.time()
+    alive = [b for b in instances if _INSTANCE_COOLDOWN_UNTIL.get(b, 0.0) <= now]
+    pool = alive or list(instances)
+    start = _NEXT_INSTANCE_INDEX % len(pool)
+    _NEXT_INSTANCE_INDEX += 1
+    return pool[start:] + pool[:start]
 
 _STOP = {
     "the", "a", "an", "of", "in", "on", "at", "to", "for", "and", "or", "with",
@@ -96,7 +135,7 @@ def search(
     session: requests.Session | None = None,
 ) -> List[Dict[str, str]]:
     """Query public SearXNG instances and return ranked result dicts."""
-    instances = instances or DEFAULT_INSTANCES
+    instances = _ordered_instances(_resolve_instances(instances))
     sess = session or requests.Session()
     headers = {
         "User-Agent": UA,
@@ -114,6 +153,7 @@ def search(
                 timeout=(3.5, max(4.0, float(timeout))),
             )
             if r.status_code != 200:
+                _INSTANCE_COOLDOWN_UNTIL[base] = time.time() + INSTANCE_COOLDOWN_S
                 continue
             ctype = (r.headers.get("content-type") or "").lower()
             if "json" in ctype or r.text.lstrip().startswith("{"):
@@ -132,8 +172,10 @@ def search(
             else:
                 raw.extend(_parse_html(r.text))
             if raw:
+                _INSTANCE_COOLDOWN_UNTIL.pop(base, None)
                 break
         except Exception:
+            _INSTANCE_COOLDOWN_UNTIL[base] = time.time() + INSTANCE_COOLDOWN_S
             continue
 
     site = _site_filter(query)

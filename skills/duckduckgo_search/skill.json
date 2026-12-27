@@ -1,0 +1,9 @@
+{
+  "name": "duckduckgo_search",
+  "version": "1.0",
+  "type": "provider",
+  "description": "DuckDuckGo HTML endpoint search provider (keyless); decodes uddg redirect links.",
+  "entrypoint": "provider.py:search",
+  "trusted": true,
+  "timeout": 8.0
+}

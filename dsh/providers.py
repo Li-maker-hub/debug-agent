@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html as html_lib
 import json
+import os
 import re
 import time
 import xml.etree.ElementTree as ET
@@ -383,10 +384,26 @@ def wikipedia_search(query: str, max_results: int = 4, timeout: float = 4.0) -> 
     return out[:max_results]
 
 
+def _provider_disabled(name: str, meta: Dict[str, Any]) -> bool:
+    disabled = {
+        x.strip() for x in (os.environ.get("HB_SEARCH_DISABLE_PROVIDERS") or "").split(",") if x.strip()
+    }
+    if name in disabled:
+        return True
+    req = meta.get("requires_env")
+    if isinstance(req, str):
+        return not (os.environ.get(req) or "").strip()
+    if isinstance(req, list):
+        return any(not (os.environ.get(str(k)) or "").strip() for k in req)
+    return False
+
+
 def skill_search(provider_name: str, query: str, max_results: int = 8, timeout: float = 9.0) -> List[Dict[str, str]]:
     """Run one provider-type skill plugin (e.g. searxng_search, seznam_search)."""
     prov = SKILL_REGISTRY["providers"].get(provider_name)
     if not prov or not callable(prov.get("func")):
+        return []
+    if _provider_disabled(provider_name, prov.get("meta") or {}):
         return []
     try:
         res = prov["func"](query, max_results=max_results, timeout=timeout)
@@ -412,14 +429,14 @@ def plugin_search_jobs(query: str, max_results: int, timeout_cap: float = 9.0) -
         if not callable((entry or {}).get("func")):
             continue
         meta = entry.get("meta") or {}
+        if _provider_disabled(name, meta):
+            continue
         try:
-            timeout = min(timeout_cap, float(meta.get("timeout_s") or timeout_cap))
+            timeout = min(timeout_cap, float(meta.get("timeout") or meta.get("timeout_s") or timeout_cap))
         except Exception:
             timeout = timeout_cap
         jobs.append((
             name,
             lambda n=name, t=timeout: skill_search(n, query, max_results=max_results, timeout=t),
         ))
-        if len(jobs) >= 5:
-            break
     return jobs

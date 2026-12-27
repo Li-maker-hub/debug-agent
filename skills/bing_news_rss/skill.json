@@ -1,0 +1,9 @@
+{
+  "name": "bing_news_rss",
+  "version": "1.0",
+  "type": "provider",
+  "description": "Bing News RSS provider (keyless); useful for time-sensitive news queries.",
+  "entrypoint": "provider.py:search",
+  "trusted": true,
+  "timeout": 7.0
+}

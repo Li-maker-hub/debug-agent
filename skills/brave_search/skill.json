@@ -1,0 +1,10 @@
+{
+  "name": "brave_search",
+  "version": "1.0",
+  "type": "provider",
+  "description": "Brave Web Search API provider (optional; requires BRAVE_API_KEY env).",
+  "entrypoint": "provider.py:search",
+  "trusted": true,
+  "requires_env": "BRAVE_API_KEY",
+  "timeout": 8.0
+}
