@@ -16,7 +16,7 @@ from bs4 import BeautifulSoup
 from .config import settings, log
 from .net import HTML_HEADERS_MOBILE, HTML_HEADERS_PC
 from .skills import SKILL_REGISTRY
-from .textutil import canonical_url, clean_inline, content_tokens, relevance_score
+from .textutil import canonical_url, clean_inline, relevance_score
 
 _BAIDU_BLOCKED_UNTIL = 0.0
 _PROVIDER_STATE = {"baidu_ok": 0, "baidu_fail": 0}
@@ -185,27 +185,95 @@ def toutiao_search(query: str, max_results: int = 6, timeout: float = 7.0) -> Li
         return []
 
 
+def _cjk_query_relevant(query: str, title: str, snippet: str) -> bool:
+    """Lenient lexical check for CJK queries (no word segmentation available)."""
+    q_clean = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", query or "")
+    hay = (title + " " + snippet).lower()
+    grams = [q_clean[i:i + 2] for i in range(max(0, len(q_clean) - 1))]
+    # ignore common single-entity filler bigrams when the query is long
+    hits = sum(1 for g in set(grams) if g and g.lower() in hay)
+    return hits >= 2
+
+
+def _parse_bing_html(text: str, query: str, max_results: int) -> List[Dict[str, str]]:
+    soup = BeautifulSoup(text or "", "lxml")
+    out: List[Dict[str, str]] = []
+    seen = set()
+    for block in soup.select("li.b_algo"):
+        h2 = block.select_one("h2")
+        a = h2.select_one("a[href]") if h2 else None
+        if not a:
+            continue
+        link = str(a.get("href") or "").strip()
+        if not link.startswith(("http://", "https://")):
+            continue
+        title = clean_inline(h2.get_text(" ", strip=True))
+        snippet = clean_inline(block.get_text(" ", strip=True))
+        if snippet.startswith(title):
+            snippet = snippet[len(title):].strip(" -|·")
+        if not title:
+            continue
+        if not (_cjk_query_relevant(query, title, snippet) or relevance_score(query, title, snippet) >= 1):
+            continue
+        canon = canonical_url(link) or link
+        if canon in seen:
+            continue
+        seen.add(canon)
+        out.append({
+            "url": link,
+            "title": title[:settings.provider_title_chars],
+            "snippet": snippet[:420],
+            "source": "bing",
+        })
+        if len(out) >= max_results:
+            break
+    return out
+
+
 def bing_search(query: str, max_results: int = 8, timeout: float = 7.0) -> List[Dict[str, str]]:
-    """Bing RSS (compact XML), filtered for lexical relevance to avoid junk."""
+    """Bing results: RSS for Latin queries, HTML list for CJK queries."""
     try:
         cjk_q = bool(re.search(r"[\u4e00-\u9fff]", query or ""))
+        if cjk_q:
+            r = requests.get(
+                "https://www.bing.com/search",
+                params={
+                    "q": query,
+                    "mkt": "zh-CN",
+                    "setlang": "zh-CN",
+                    "cc": "CN",
+                },
+                headers=HTML_HEADERS_PC,
+                timeout=timeout,
+            )
+            if r.status_code != 200 or not r.text:
+                log(f"provider=empty(bing reason=http_{getattr(r, 'status_code', 'err')})")
+                return []
+            out = _parse_bing_html(r.text, query, max_results)
+            if not out:
+                log("provider=empty(bing reason=no_relevant_html_items)")
+            return out
+
         r = requests.get(
             "https://www.bing.com/search",
             params={
                 "q": query,
                 "format": "rss",
-                "ensearch": "1",
-                "mkt": "zh-CN" if cjk_q else "en-US",
-                "setlang": "zh-CN" if cjk_q else "en-US",
-                "cc": "CN" if cjk_q else "US",
+                # NOTE: do not send ensearch=1 here; the current Bing endpoint
+                # returns unrelated feed/hot-list items when that flag is set.
+                "mkt": "en-US",
+                "setlang": "en-US",
+                "cc": "US",
             },
             headers=HTML_HEADERS_PC,
             timeout=timeout,
         )
         if r.status_code != 200 or not r.text:
+            log(f"provider=empty(bing reason=http_{getattr(r, 'status_code', 'err')})")
             return []
         text = r.text.strip()
         if not text.startswith("<?xml") and "<rss" not in text[:200]:
+            log("provider=empty(bing reason=non_rss_response)")
             return []
         root = ET.fromstring(text)
         raw_items = []
@@ -217,14 +285,9 @@ def bing_search(query: str, max_results: int = 8, timeout: float = 7.0) -> List[
                 continue
             score = relevance_score(query, title, desc)
             raw_items.append((score, title, link, desc))
-        # If Bing returned unrelated results (common on geo-redirected pools),
-        # the lexical filter drops them rather than letting them crowd out
-        # better providers.
-        q_tokens = content_tokens(query)
-        min_score = 1 if len(q_tokens) <= 2 else 2
         out = []
         for score, title, link, desc in raw_items:
-            if score < min_score:
+            if score < 1:
                 continue
             out.append(
                 {
@@ -236,9 +299,11 @@ def bing_search(query: str, max_results: int = 8, timeout: float = 7.0) -> List[
             )
             if len(out) >= max_results:
                 break
+        if not out:
+            log(f"provider=empty(bing reason=no_relevant_items raw={len(raw_items)})")
         return out
     except Exception as exc:
-        log(f"bing search error: {type(exc).__name__}: {str(exc)[:100]}")
+        log(f"provider=empty(bing reason={type(exc).__name__}: {str(exc)[:100]})")
         return []
 
 
@@ -250,9 +315,15 @@ def so360_search(query: str, max_results: int = 8, timeout: float = 6.0) -> List
             headers=HTML_HEADERS_PC,
             timeout=timeout,
         )
-        if r.status_code != 200 or "验证码" in (r.text or "")[:4000]:
+        final_url = str(getattr(r, "url", "") or "")
+        body_text = r.text or ""
+        if r.status_code != 200:
+            log(f"provider=empty(so360 reason=http_{r.status_code})")
             return []
-        soup = BeautifulSoup(r.text or "", "lxml")
+        if "qcaptcha.so.com" in final_url or "验证码" in body_text[:4000] or "访问异常页面" in body_text[:4000]:
+            log("provider=empty(so360 reason=anti_bot_captcha_redirect)")
+            return []
+        soup = BeautifulSoup(body_text, "lxml")
         out = []
         for block in soup.select("li.res-list"):
             a = block.select_one("h3 a")
@@ -268,8 +339,11 @@ def so360_search(query: str, max_results: int = 8, timeout: float = 6.0) -> List
             out.append({"url": url, "title": title[:settings.provider_title_chars], "snippet": snippet, "source": "so360"})
             if len(out) >= max_results:
                 break
+        if not out:
+            log("provider=empty(so360 reason=no_selector_match)")
         return out
-    except Exception:
+    except Exception as exc:
+        log(f"provider=empty(so360 reason={type(exc).__name__}: {str(exc)[:100]})")
         return []
 
 
