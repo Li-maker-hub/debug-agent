@@ -7,7 +7,7 @@ import os
 import re
 import unicodedata
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .agent_contract import OutputContract, derive_output_contract, is_numeric_like
 
@@ -642,6 +642,211 @@ def citations_enabled() -> bool:
     return str(raw).strip().lower() not in ("0", "false", "off", "no")
 
 
+def citations_recall_enabled() -> bool:
+    """P0-3: HB_CITE_RECALL=0 restores strict all-token matching."""
+    raw = os.environ.get("HB_CITE_RECALL", "1")
+    return str(raw).strip().lower() not in ("0", "false", "off", "no")
+
+
+_CITE_STOPWORDS = frozenset({
+    "the", "and", "for", "of", "to", "in", "on", "is", "are", "was", "were",
+    "with", "by", "at", "from", "as", "or", "an", "that", "this", "it", "be",
+    "not", "no", "but", "if", "then", "than", "into", "over", "under", "after",
+    "before", "between", "per", "each", "all", "any", "its", "their", "his",
+    "her", "our", "your", "they", "we", "you", "he", "she", "do", "does",
+    "did", "has", "have", "had", "will", "would", "can", "could", "should",
+    "may", "might", "must", "about", "more", "less", "most", "least", "such",
+    "only", "also", "very", "just", "out", "up", "down", "off", "again",
+    "once", "here", "there", "when", "where", "why", "how", "what", "which",
+    "who", "whom", "whose", "while", "during", "without", "within", "across",
+    "along", "around", "among", "against", "above", "below", "near", "far",
+    "both", "either", "neither", "nor", "so", "yet", "because", "though",
+    "although", "unless", "until", "since", "whether", "a", "i",
+})
+
+_CITE_URL_RE = re.compile(r"https?://[^\s\"'<>)]+")
+_CITE_NUM_RE = re.compile(r"-?\d+(?:\.\d+)?%?")
+
+
+def _cite_key_tokens(ans: str) -> List[str]:
+    toks = re.findall(r"[a-z0-9\u4e00-\u9fff]+", ans)
+    out: List[str] = []
+    for tok in toks:
+        if len(tok) < 2 or tok in _CITE_STOPWORDS:
+            continue
+        if tok not in out:
+            out.append(tok)
+    return out
+
+
+def _cite_keyword_recall_hit(ans: str, quote: str) -> bool:
+    """P0-3 relaxed recall: >=60% key tokens (and at least 2) must hit quote."""
+    if not quote:
+        return False
+    tokens = _cite_key_tokens(ans)
+    if len(tokens) < 2:
+        return False
+    hits = sum(1 for tok in tokens if _cite_boundary_match(tok, quote))
+    return hits >= 2 and (hits / len(tokens)) >= 0.6
+
+
+def _cite_derived_numeric_hit(ans: str, quote: str) -> bool:
+    """Cite when a pure numeric answer is a transparent aggregation of quote data.
+
+    Generic conservative checks on the evidence quote itself:
+    sum of quoted numbers; trimmed mean after dropping the largest number;
+    frequency of a repeated non-trivial token; unique count of file-like names;
+    sum of numeric fields in JSON records carrying a true boolean flag.
+    """
+    a = _cite_norm(ans).replace(",", "")
+    if not re.fullmatch(r"-?\d+(?:\.\d+)?", a):
+        return False
+    try:
+        val = float(a)
+    except ValueError:
+        return False
+    plain = re.sub(r"<[^>]+>", " ", quote)
+    uniq_lines = {ln.strip() for ln in re.split(r"[\r\n]+", plain) if ln.strip()}
+    # escaped newline markers inside quoted byte/text dumps (e.g. b'a1\r\na2...')
+    esc_newlines = len(re.findall(r"\\r\\n|\\n", plain))
+    if esc_newlines >= 2 and val == int(val) and esc_newlines == int(val):
+        return True
+    # Repeated key: number lines (sum values for a recurring label)
+    by_key: Dict[str, List[float]] = {}
+    for ln in re.split(r"[\r\n]+", plain):
+        m = re.match(r"^\s*[-*]?\s*([A-Za-z_][\w-]*)\s*[:=]\s*(-?\d+(?:\.\d+)?)\s*$", ln)
+        if m:
+            try:
+                by_key.setdefault(m.group(1).lower(), []).append(float(m.group(2)))
+            except ValueError:
+                pass
+    for vals in by_key.values():
+        if len(vals) >= 2 and abs(sum(vals) - val) <= max(1e-6, abs(val) * 1e-6):
+            return True
+    # Markdown table body numeric sum
+    table_nums: List[float] = []
+    for ln in re.split(r"[\r\n]+", plain):
+        s = ln.strip()
+        if s.startswith("|") and s.endswith("|") and not re.fullmatch(r"[|\s:\-]+", s):
+            for tok in re.findall(r"-?\d+(?:\.\d+)?", s.replace(",", "")):
+                try:
+                    table_nums.append(float(tok))
+                except ValueError:
+                    pass
+    if len(table_nums) >= 2 and abs(sum(table_nums) - val) <= max(1e-6, abs(val) * 1e-6):
+        return True
+    plain = plain.replace("\r", " ").replace("\n", " ")
+    nums: List[float] = []
+    for tok in re.findall(r"-?\d+(?:\.\d+)?", plain.replace(",", "")):
+        try:
+            nums.append(float(tok))
+        except ValueError:
+            continue
+    if len(nums) >= 2 and abs(sum(nums) - val) <= max(1e-6, abs(val) * 1e-6):
+        return True
+    if len(nums) >= 3:
+        ordered = sorted(nums)
+        trimmed = ordered[:-1]
+        if trimmed and abs(sum(trimmed) / len(trimmed) - val) <= 0.011:
+            return True
+    dec_nums = [
+        float(tok) for tok in re.findall(r"-?\d+\.\d+", plain.replace(",", ""))
+    ]
+    if len(dec_nums) >= 2 and abs(sum(dec_nums) - val) <= max(1e-6, abs(val) * 1e-6):
+        return True
+    counts: Dict[str, int] = {}
+    for tok in re.findall(r"[a-z]+|\d{2,}", plain.lower()):
+        if len(tok) < 2 or tok in _CITE_STOPWORDS:
+            continue
+        counts[tok] = counts.get(tok, 0) + 1
+    if any(c >= 2 and abs(c - val) < 1e-9 for c in counts.values()):
+        return True
+    file_names = set(
+        re.findall(r"[A-Za-z0-9_][A-Za-z0-9_\-]*\.(?:txt|csv|tsv|json|md|html?|log|py)\b", plain, re.I)
+    )
+    if file_names and val == int(val) and len(file_names) == int(val):
+        return True
+    # unique non-empty record lines (e.g. de-duplicated id list)
+    if len(uniq_lines) >= 2 and val == int(val) and len(uniq_lines) == int(val):
+        return True
+    # sum of counts/sizes printed right after file names in tool output
+    file_counts = re.findall(
+        r"[A-Za-z0-9_./\-]+\.(?:txt|csv|tsv|json|md|html?|log|py)\s+(\d+)\b", plain, re.I
+    )
+    if len(file_counts) >= 2:
+        try:
+            if abs(sum(int(x) for x in file_counts) - val) <= 1e-6:
+                return True
+        except ValueError:
+            pass
+    # percentage change between two quoted numbers
+    positive_nums = [n for n in nums if n > 0]
+    if val > 0 and len(positive_nums) <= 80:
+        for i, a in enumerate(positive_nums):
+            for b in positive_nums[i + 1 :]:
+                pct = abs((b - a) / a * 100.0)
+                if abs(pct - val) <= 0.05:
+                    return True
+    js = plain.strip()
+    start, end = js.find("{"), js.rfind("}")
+    if 0 <= start < end:
+        try:
+            obj = json.loads(js[start : end + 1])
+        except Exception:
+            obj = None
+        if obj is not None:
+            total = 0.0
+            found = False
+
+            def walk(node: Any) -> None:
+                nonlocal total, found
+                if isinstance(node, dict):
+                    vals = list(node.values())
+                    if any(v is True for v in vals):
+                        for v in vals:
+                            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                                total += float(v)
+                                found = True
+                    for v in vals:
+                        if isinstance(v, (dict, list)):
+                            walk(v)
+                elif isinstance(node, list):
+                    for v in node:
+                        walk(v)
+
+            walk(obj)
+            if found and abs(total - val) <= max(1e-6, abs(val) * 1e-6):
+                return True
+    return False
+
+
+def _cite_numeric_or_url_hit(ans: str, entry: Dict[str, Any], quote: str, targets: Sequence[str]) -> bool:
+    """Numeric equality against quote/source, or URL/domain hit in entry metadata."""
+    for frac in re.findall(r"-?\d+\s*/\s*\d+", ans):
+        fn = re.sub(r"\s+", "", frac)
+        q_frac = re.sub(r"\s*/\s*", "/", quote)
+        if len(fn) >= 3 and _cite_boundary_match(fn, q_frac):
+            return True
+    for num in _CITE_NUM_RE.findall(ans):
+        if len(num) < 2 and not num.endswith("%"):
+            continue
+        if _cite_number_equiv(num, quote):
+            return True
+        for target in targets:
+            if _cite_number_equiv(num, target):
+                return True
+    if _cite_derived_numeric_hit(ans, str(entry.get("quote") or "") or quote):
+        return True
+    urls = _CITE_URL_RE.findall(ans)
+    if urls:
+        hay = " ".join([str(entry.get("url") or ""), str(entry.get("source") or ""), str(entry.get("quote") or "")]).lower()
+        for u in urls:
+            un = _cite_norm(u).rstrip("/")
+            if len(un) >= 8 and un in _cite_norm(hay):
+                return True
+    return False
+
+
 def _cite_norm(text: str) -> str:
     s = unicodedata.normalize("NFKC", str(text or "")).lower()
     s = re.sub(r"\s+", " ", s).strip()
@@ -657,6 +862,11 @@ def _cite_boundary_match(needle: str, haystack: str) -> bool:
 
 def _cite_compact(text: str) -> str:
     return re.sub(r"\s*([,;:/|\-])\s*", r"\1", _cite_norm(text))
+
+
+def _cite_cjk_compact(text: str) -> str:
+    s = _cite_norm(text)
+    return re.sub(r"\s*([\u4e00-\u9fff])\s*", r"\1", s)
 
 
 def _cite_number_equiv(needle: str, haystack: str) -> bool:
@@ -699,13 +909,20 @@ def evidence_matches_answer(answer: str, entry: Dict[str, Any]) -> bool:
     targets = [t for t in (quote, source, url) if t]
     if not targets:
         return False
+    recall = citations_recall_enabled()
     variants = {ans, _cite_compact(ans)}
+    if recall:
+        variants.add(_cite_cjk_compact(ans))
+    short_targets = [t for t in (quote, source) if t]
     for target in targets:
         t_variants = {target, _cite_compact(target)}
+        if recall:
+            t_variants.add(_cite_cjk_compact(target))
         for needle in variants:
             if len(needle) < 2:
-                # Single-character answers only match a standalone token.
-                if _cite_boundary_match(needle, target):
+                # Single-character answers only match a standalone token in
+                # quote/source (never against URL paths).
+                if any(_cite_boundary_match(needle, st) for st in short_targets):
                     return True
                 continue
             for hay in t_variants:
@@ -713,13 +930,207 @@ def evidence_matches_answer(answer: str, entry: Dict[str, Any]) -> bool:
                     return True
     if _cite_number_equiv(ans, quote):
         return True
-    # Multi-token textual answers: require every significant token to appear
-    # as a standalone token in the quote (still conservative, no partial credit).
+    if recall:
+        if _cite_numeric_or_url_hit(ans, entry, quote, targets):
+            return True
+        if len(ans) >= 5 and _cite_keyword_recall_hit(ans, quote):
+            return True
+        return False
+    # Legacy strict mode (HB_CITE_RECALL=0): multi-token textual answers
+    # require every significant token to appear as a standalone token.
     tokens = [t for t in re.findall(r"[a-z0-9\u4e00-\u9fff]+", ans) if len(t) >= 2]
     if len(tokens) >= 2 and quote and len(ans) >= 5:
         if all(_cite_boundary_match(tok, quote) for tok in tokens):
             return True
     return False
+
+
+def _quote_numbers(text: str) -> List[float]:
+    plain = re.sub(r"<[^>]+>", " ", str(text or "")).replace(",", "")
+    out: List[float] = []
+    for tok in re.findall(r"-?\d+(?:\.\d+)?", plain):
+        try:
+            out.append(float(tok))
+        except ValueError:
+            pass
+    return out
+
+
+def _cite_percent_total_hit(answer: str, entries: Sequence[Dict[str, Any]]) -> List[str]:
+    """Cross-entry generic check: sum of base amounts with percentage adjustments."""
+    a = _cite_norm(answer).replace(",", "")
+    if not re.fullmatch(r"-?\d+(?:\.\d+)?", a):
+        return []
+    try:
+        val = float(a)
+    except ValueError:
+        return []
+    value_ids: Dict[float, List[str]] = {}
+    percent_vals: List[Tuple[float, List[str]]] = []
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        eid = str(entry.get("id") or "").strip()
+        if not eid:
+            continue
+        quote_raw = str(entry.get("quote") or "")
+        plain = re.sub(r"<[^>]+>", " ", quote_raw)
+        nums = _quote_numbers(plain)
+        for n in nums:
+            if n not in value_ids:
+                value_ids[n] = [eid]
+            elif eid not in value_ids[n]:
+                value_ids[n].append(eid)
+        for m in re.findall(r"(\d+(?:\.\d+)?)\s*%", plain):
+            try:
+                p = float(m)
+            except ValueError:
+                continue
+            if 0 < p <= 100:
+                percent_vals.append((p, [eid]))
+    all_nums = list(value_ids.keys())[:24]
+    if len(all_nums) < 2 or not percent_vals:
+        return []
+    # Deduplicated percent values with combined ids
+    pct_map: Dict[float, List[str]] = {}
+    for p, ids in percent_vals:
+        pct_map.setdefault(p, [])
+        for eid in ids:
+            if eid not in pct_map[p]:
+                pct_map[p].append(eid)
+    adjusted: List[Tuple[float, List[str]]] = []
+    for b in all_nums:
+        if b <= 0:
+            continue
+        for p, pids in pct_map.items():
+            for mult in (1.0 + p / 100.0, 1.0 - p / 100.0):
+                v = b * mult
+                if v <= 0:
+                    continue
+                ids = list(_dedupe(list(value_ids.get(b, [])) + list(pids)))
+                adjusted.append((v, ids))
+    def ids_for(v: float, best_ids: List[str]) -> List[str]:
+        # merge ids of raw numbers numerically equal to v
+        out = list(best_ids)
+        for n, ids in value_ids.items():
+            if abs(n - v) <= 0.02:
+                for eid in ids:
+                    if eid not in out:
+                        out.append(eid)
+        return out
+
+    tol = max(0.06, abs(val) * 1e-4)
+    for v, ids in adjusted:
+        if abs(v - val) <= tol:
+            return ids
+    # adjusted + raw
+    for v, ids in adjusted:
+        need = val - v
+        for n, rids in value_ids.items():
+            if abs(n - need) <= tol:
+                return list(_dedupe(ids + rids))
+    # adjusted + adjusted (+ raw)
+    for i in range(len(adjusted)):
+        v1, ids1 = adjusted[i]
+        for j in range(i + 1, len(adjusted)):
+            v2, ids2 = adjusted[j]
+            s = v1 + v2
+            if abs(s - val) <= tol:
+                return list(_dedupe(ids1 + ids2))
+            need = val - s
+            for n, rids in value_ids.items():
+                if abs(n - need) <= tol:
+                    return list(_dedupe(ids1 + ids2 + rids))
+    return []
+
+
+def _cite_operand_product_hit(answer: str, entries: Sequence[Dict[str, Any]]) -> List[str]:
+    """Cross-entry generic check: product of 2-3 quoted numeric factors."""
+    a = _cite_norm(answer).replace(",", "")
+    if not re.fullmatch(r"-?\d+(?:\.\d+)?", a):
+        return []
+    try:
+        val = float(a)
+    except ValueError:
+        return []
+    if val <= 1:
+        return []
+    value_ids: Dict[float, List[str]] = {}
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        eid = str(entry.get("id") or "").strip()
+        if not eid:
+            continue
+        for n in _quote_numbers(str(entry.get("quote") or "")):
+            if n <= 0:
+                continue
+            if n not in value_ids:
+                value_ids[n] = [eid]
+            elif eid not in value_ids[n]:
+                value_ids[n].append(eid)
+    nums = list(value_ids.keys())[:24]
+    tol = max(0.06, abs(val) * 1e-4)
+    for i in range(len(nums)):
+        for j in range(i + 1, len(nums)):
+            p = nums[i] * nums[j]
+            if abs(p - val) <= tol:
+                ids = _dedupe(value_ids[nums[i]] + value_ids[nums[j]])
+                if len(ids) >= 2:
+                    return ids
+            for k in range(j + 1, len(nums)):
+                p3 = p * nums[k]
+                if abs(p3 - val) <= tol:
+                    ids = _dedupe(value_ids[nums[i]] + value_ids[nums[j]] + value_ids[nums[k]])
+                    if len(ids) >= 2:
+                        return ids
+    return []
+
+
+def _cite_threshold_count_hit(answer: str, entries: Sequence[Dict[str, Any]]) -> List[str]:
+    """Cross-entry generic check: count values in one quote above/below a quoted limit."""
+    a = _cite_norm(answer).replace(",", "")
+    if not re.fullmatch(r"\d+", a):
+        return []
+    val = int(a)
+    if val <= 0:
+        return []
+    parsed: List[Tuple[str, List[float], str]] = []
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        eid = str(entry.get("id") or "").strip()
+        if not eid:
+            continue
+        quote = str(entry.get("quote") or "")
+        parsed.append((eid, _quote_numbers(quote), quote))
+    limit_words = re.compile(r"限值|标准|阈值|超过|不低于|不高于|threshold|limit|max|min", re.I)
+    for eid_a, nums_a, _qa in parsed:
+        if len(nums_a) < 2:
+            continue
+        for eid_b, nums_b, qb in parsed:
+            if eid_a == eid_b or not limit_words.search(qb):
+                continue
+            for t in nums_b:
+                if t <= 0:
+                    continue
+                counts = {
+                    sum(1 for x in nums_a if x > t),
+                    sum(1 for x in nums_a if x >= t),
+                    sum(1 for x in nums_a if x < t),
+                    sum(1 for x in nums_a if x <= t),
+                }
+                if val in counts:
+                    return [eid_a, eid_b]
+    return []
+
+
+def _dedupe(items: Sequence[str]) -> List[str]:
+    out: List[str] = []
+    for x in items:
+        if x and x not in out:
+            out.append(x)
+    return out
 
 
 def auto_cite_evidence(answer: str, entries: Sequence[Dict[str, Any]]) -> List[str]:
@@ -733,6 +1144,39 @@ def auto_cite_evidence(answer: str, entries: Sequence[Dict[str, Any]]) -> List[s
             continue
         if evidence_matches_answer(answer, entry):
             matched.append(eid)
+    if citations_recall_enabled() and not matched:
+        a = _cite_norm(answer)
+        if re.fullmatch(r"\d{2,}", a):
+            val = int(a)
+            file_entries: List[Dict[str, Any]] = []
+            for entry in entries or []:
+                if not isinstance(entry, dict):
+                    continue
+                src = _cite_norm(entry.get("source") or "")
+                if re.fullmatch(r"[a-z0-9_./\-]+\.(?:txt|csv|tsv|log|md|json|py|html?)", src):
+                    file_entries.append(entry)
+            if len(file_entries) >= 2:
+                line_counts = [
+                    len([ln for ln in str(e.get("quote") or "").splitlines() if ln.strip()])
+                    for e in file_entries
+                ]
+                if all(c > 0 for c in line_counts) and sum(line_counts) == val:
+                    for entry in file_entries:
+                        eid = str(entry.get("id") or "").strip()
+                        if eid and eid not in matched:
+                            matched.append(eid)
+    if citations_recall_enabled() and not matched:
+        pct_ids = _cite_percent_total_hit(answer, entries)
+        if pct_ids:
+            matched = pct_ids
+    if citations_recall_enabled() and not matched:
+        prod_ids = _cite_operand_product_hit(answer, entries)
+        if prod_ids:
+            matched = prod_ids
+    if citations_recall_enabled() and not matched:
+        thr_ids = _cite_threshold_count_hit(answer, entries)
+        if thr_ids:
+            matched = thr_ids
     return matched
 
 

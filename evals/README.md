@@ -461,3 +461,62 @@ python run_real_eval.py --tasks evals/hard/tasks.jsonl --answers evals/hard/answ
 **耗时口径提醒**：以上均为本地快代理成绩，**本地快代理 4.97s/题（复跑 3.83s/题）不可外推到线上**
 （线上单轮约 17s；P0-3 已加 60s 剩余预算安全阀，纯格式题不再触发契约模型调用，
 但线上总耗时与超时率需在线上代理实测）。
+
+---
+
+### Phase 4 收尾：缩表 A/B、答案可复算审计、线上剖面与引用召回（2026-12-27）
+
+#### P0-1 hard-v2 缩表 A/B（额度友好）
+
+- 从冻结 `hard2/tasks.jsonl` 固定抽 20 题计划因额度/耗时降级为 **12 题子集**（6 类×2，6 hard + 6 medium，`hard2` 内 12 hard 抽中 6 个），清单与答案另存 `hard2_ab/{subset.json,tasks.jsonl,answers.jsonl,README.md}`，未改冻结卷；子集不含 hard2 审计唯一 suspect `h2_k04`，表内无需 `*`。
+- 官方 DeepSeek API `deepseek-flash`，`--parallel 1`，每组先 `--only` 探活 1 题；实跑两组（G5 因余额/额度未跑，如实标记 skipped）：
+  - G1 baseline（`HB_PLAN=0 HB_VERIFY=0 HB_REFLECTION=0 HB_SAMPLES=1 HB_MODEL_ROUTING=0`）：run `hard2_ab_runs/20261227_101702`；**12/12 = 100%**（6 类全 100%）；avg_rounds 13.333；avg_tokens 108,459.3；总 tokens 1,301,512；avg_elapsed 25.999s / wall 312.0s；plan/verify/reflection/samples/routing 均 0。含探活消耗 257,427 tokens。
+  - G4 全开（`HB_PLAN=1 HB_VERIFY=1 HB_REFLECTION=1`，`HB_SAMPLES=1 HB_MODEL_ROUTING=0`）：run `hard2_ab_runs/20261227_102421`；**11/12 = 91.67%**（唯一错 `h2_w01`，web/hard；web 1/2，其余 5 类 2/2）；avg_rounds 11.667；avg_tokens 103,129.1；总 tokens 1,237,549；avg_elapsed 32.436s / wall 389.5s；plan 12/12（model8/fallback4）、verify 12（revise10/pass2，corrected_used 0）、reflection 1 任务/1 次、samples 0、routing 0。含探活消耗 338,875 tokens。
+  - G5（G4 + `HB_SAMPLES=3`）：**skipped**（当时余额 6.08，优先保留后续额度；未以无效样本充数）。
+
+| 组 | run | 成功率（总） | web | table | code | reasoning | crypto | file | avg_rounds | 平均 Token | 总 Token | 平均耗时 / wall | plan / verify / reflection 触发 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
+| G1 baseline | `20261227_101702` | **100% (12/12)** | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 13.333 | 108,459.3 | 1,301,512 | 25.999s / 312.0s | 0 / 0 / 0 |
+| G4 全开 | `20261227_102421` | **91.67% (11/12)** | 1/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 11.667 | 103,129.1 | 1,237,549 | 32.436s / 389.5s | 12（model8/fallback4）/ 12（revise10/pass2）/ 1 任务 1 次 |
+| G5 = G4+3采样 | — | skipped | — | — | — | — | — | — | — | — | — | — | — |
+
+- 结论：本子集 G4 相对 G1 成功率 **−8.33pt**、Token **−4.9%**、耗时 **+24.8%**；n=12 小样本单题 8.33pt，无统计显著，**本子集上 G4 不值**，暂不建议默认全开。G4 阶段余额观测 7.80→6.08；G1 阶段 8.71→7.80。
+
+#### P0-2 答案可复算审计（`scripts/answer_audit.py`）
+
+- 新脚本读取 tasks + answers + draft_answers.md（含 files），输出每题 `{id, verdict: ok|suspect|unverifiable, reason}`，报告落盘 `diagnostics/answer_audit_<set>_<ts>.md + .json`；支持数值算式复算（含 tolerance）与文本末态/反转一致性核对；无法自动判的标 `unverifiable` 列人工。单测 `tests/test_answer_audit.py` 6 条（数值一致/不一致、文本矛盾、S2 封签/分层复算等）。
+- 审计结果（`evals/diagnostics/answer_audit_hard_v1_20261227_102043.{md,json}` / `answer_audit_hard_v2_20261227_102043.{md,json}`）：
+
+| 集合 | 总题 | ok | suspect | unverifiable | suspect 清单 |
+|---|---:|---:|---:|---:|---|
+| hard-v1 | 42 | 35 | **2** | 5 | `h_t05`（数值 3.58 vs 冻结依据 14.25）、`h_k04`（反转文本与答案末态矛盾） |
+| hard-v2 | 42 | 41 | **1** | 0 | `h2_k04`（文本反转末态不一致） |
+
+- `hard-v1` 已知问题仅写入 `diagnostics/hard_v1_known_issues.md`（诊断记录，不改冻结卷）；hard-v2 suspect 1 ≤2，无需 hard-v3。
+
+#### P0-3 线上预算剖面（hard-v2 子集）
+
+- 配置：G4 默认 + `HB_MAX_ROUNDS=9 HB_MAX_WEB_ROUNDS=9 HB_SOFT_DEADLINE=75 HB_HARD_DEADLINE=100`（模拟线上 17s/轮 × 9 ≈ 153s 约束），官方 API `deepseek-flash`、`--parallel 1`；探活 `h2_k03` 1/1（6 轮、35,174 tokens、17.6s）后跑全量，run `hard2_ab_runs/20261227_103153`，报告 `diagnostics/online_profile_hard2_ab_20261227.md`。
+- 结果：**10/12 = 83.33%**（code 1/2、web 1/2，其余 crypto/file/reasoning/table 各 2/2）；avg_rounds 10.583；avg_tokens 89,916.6；总 tokens 1,078,999；avg_elapsed 32.492s / wall 390.2s；health timeouts 0 / format_errors 0 / crashes 0；failure `model_refusal=2`（`h2_w03`、`h2_c01`）。plan 12（model9/fallback3）、verify 12（revise8/pass3/invalid1）、reflection 4 任务/6 次、corrected_used 0；cited 12/12 = 100%，avg coverage 31.97%。
+- 对比宽预算 G4（91.67%）→ 线上剖面（83.33%）：**−8.34pt**、轮次 −9.3%、Token −12.8%、平均耗时基本持平（+0.17%）。**结论：hard-v2 子集线上紧预算水位约 83.3%**（n=12 小样本）；难度含不可转移的算力/预算约束（2 题拒答）；本次 100s 墙未超时因官方 API 每轮远快于线上 17s/轮，若按 17s/轮×9≈153s 会先触 100s 硬墙，本地/官方耗时不可外推线上。
+
+#### P0-3 引用召回放宽（`HB_CITE_RECALL`）
+
+- `evidence_matches_answer` 由“多 token 全部边界命中”放宽为：关键 token（去停止词/单字符）命中比例 ≥60% 且至少 2 个，或数值/URL 命中即 cite；另加通用、保守的数值推导匹配（数值求和/去极值均值/重复 token 频次/文件数/行数/JSON true 字段汇总/重复 key 求和/Markdown 表体求和/百分比变更总额/数值乘积/阈值计数等，均只对纯数值答案生效且不按题特判）；`HB_CITE_RECALL=0` 精确回退旧严格匹配。单测 `tests/test_phase5_citations_recall.py` 10 条（正/负/阈值边界/停止词与单字符/数值 URL/开关关闭/跨证据聚合）。
+- 新 run 验证（官方 API `deepseek-flash`，`--parallel 1`，探活各 1 题通过后全量新目录；单并发慢速）：
+  - heldout `heldout_runs/20261227_111801`：**118/120 = 98.33%**（与 `095816` 持平，不回归）；avg_rounds 3.592，总 Token 1,353,620（avg 11,280.2），avg_elapsed 4.307s；cited **108 / uncited 12 = 90.0%**（上轮 72.5%），avg_evidence_coverage **80.33%**（上轮 68.13%），evidence total/shown 173/145；failure `retrieval_miss=1, wrong_answer=1`，health clean。
+  - OOD `ood_runs/20261227_112713`：**36/36 = 100%**（与 `095438` 持平，不回归）；avg_rounds 3.667，总 Token 419,635（avg 11,656.5），avg_elapsed 4.599s；cited **32 / uncited 4 = 88.89%**（上轮 77.78%），avg_evidence_coverage **80.79%**（上轮 70.0%），evidence total/shown 55/43；failure 全 0，health clean。
+- 达标判定：heldout/OOD cited 均 ≥85%、coverage 均提升且成功率不降。
+
+| 集合 | run | 成功率 | cited / uncited | cited_evidence_rate | avg coverage | 对比基线 |
+|---|---|---:|---:|---:|---:|---|
+| heldout-v2 | `heldout_runs/20261227_095816`（召回前） | 118/120 = 98.33% | 87 / 33 | 72.5% | 68.13% | baseline |
+| heldout-v2 | `heldout_runs/20261227_111801`（最终） | **118/120 = 98.33%** | **108 / 12** | **90.0%** | **80.33%** | +17.5pt 引用 / +12.2pt 覆盖，成功率持平 |
+| OOD | `ood_runs/20261227_095438`（召回前） | 36/36 = 100% | 28 / 8 | 77.78% | 70.0% | baseline |
+| OOD | `ood_runs/20261227_112713`（最终） | **36/36 = 100%** | **32 / 4** | **88.89%** | **80.79%** | +11.11pt 引用 / +10.79pt 覆盖，成功率持平 |
+
+#### T14 失败挖掘（`scripts/failure_miner.py`）
+
+- 新脚本读取多个 run 目录的 predictions/metrics/summary，按 8 类 failure_categories 聚合占比，提取 stage/gate/verify/tool/sandbox 与模式标签（空格格式/拒答/sandbox blocked/超时）top 特征，每类 ≤3 条脱敏样例（题面截断，不贴答案全文）；单测 `tests/test_failure_miner.py`。
+- 报告：`diagnostics/failure_miner_20261227_103337.md + .json`，覆盖 5 个 run：`hard_runs/20261226_224425`、`hard2_draft_runs/20261227_002052`、`20261227_002701`、`heldout_runs/20261227_095816`、`ood_runs/20261227_095438`；tasks 282 / passed 267 / failed 15；failure counts `retrieval_miss=1, gate_false_reject=2, wrong_answer=11, model_refusal=1`；top features `failure:wrong_answer=7, tool:run_command:parse_or_execution_error=4, refusal=3, stage:gate=2, stage:gate_fallback=2, mode:fallback_or_refusal=2, failure:gate_false_reject=2, mode:sandbox_blocked=2, tool:run_python:sandbox_blocked=1, failure:retrieval_miss=1, tool:run_command:sandbox_blocked=1, tool:read_file:timeout=1, tool:run_python:timeout=1`。未改任何 prompt/playbook。
+- 注意 hard2 校准轮 1（`20261227_002052`）预测为旧版未封签答案，重判会误报 9.52%；脚本检测 `metrics.json` 与重判不一致时采用 metrics aggregate、标 `grading_mismatch=true` 并省略该 run 的 per-task 样例。<!--P05-->

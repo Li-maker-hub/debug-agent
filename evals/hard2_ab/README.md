@@ -54,3 +54,27 @@
 **本子集上 G4 不值**：成功率反而下降 8.33pt（1 题），总 Token 仅降 4.9%，平均耗时升 24.8%；
 Plan 12 次触发中 4 次退化为 fallback，Verify 触发 12 次 revise 10 次但 `corrected_used=0`，
 Reflection 仅 1 次，未带来可验证的改对收益。样本小、波动大，暂不建议默认全开。
+
+## P0-3 线上预算剖面（同一 12 题子集，G4 默认配置 + 紧预算 env）
+
+运行参数在 G4 基础上追加：`HB_MAX_ROUNDS=9 HB_MAX_WEB_ROUNDS=9 HB_SOFT_DEADLINE=75 HB_HARD_DEADLINE=100`
+（对应模拟线上 17s/轮 × 9 轮 ≈ 153s 的轮次/墙钟约束），官方 API `deepseek-flash`、`--parallel 1`。
+探活 1 题 `h2_k03`（`research/hard2_ab_probe_runs/20261227_103130`，1/1，6 轮，35,174 tokens，17.6s）通过后运行全量。
+
+- run 目录：`evals/hard2_ab_runs/20261227_103153`
+- 结果：**10/12 = 83.33%**（code 1/2、web 1/2，其余 crypto/file/reasoning/table 各 2/2）
+- 平均轮次 10.583；平均 Token 89,916.6；总 Token 1,078,999；平均耗时 32.492s；wall 390.188s
+- Health：timeouts 0 / format_errors 0 / crashes 0；失败分类 `model_refusal=2`（`h2_w03`、`h2_c01` 拒答）
+- Plan 12/12（model 9 / fallback 3）；Verify 12（revise 8 / pass 3 / invalid 1）；Reflection 4 任务 / 6 次；corrected_used 0；samples 0；routing 0
+- 引用：cited 12/12 = 100%，avg coverage 31.97%
+
+| 组 | 预算 | 成功率 | 轮次 | 平均 Token | 总 Token | 平均耗时 | 总耗时 | Plan | Verify | Reflection |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|---|
+| G4 宽预算 | 默认轮次/截止 | **91.67% (11/12)** | 11.667 | 103,129.1 | 1,237,549 | 32.436s | 389.5s | 12（model8/fallback4） | 12（revise10/pass2） | 1 任务 / 1 次 |
+| 线上剖面 | 9 轮 / 9 web / 75s soft / 100s hard | **83.33% (10/12)** | 10.583 | 89,916.6 | 1,078,999 | 32.492s | 390.2s | 12（model9/fallback3） | 12（revise8/pass3/invalid1） | 4 任务 / 6 次 |
+| 变化 | — | **−8.34pt** | −9.3% | −12.8% | −12.8% | +0.17% | +0.18% | — | — | — |
+
+**结论**：hard-v2 子集在线上紧预算剖面上的水位约 **83.3%**（10/12，n=12 小样本）；
+预算收紧后成功率下降 8.34pt（2 题拒答），说明难度包含不可转移的算力/预算约束部分，不能按宽预算成绩外推线上。
+本次 100s 硬墙未出现超时（health timeouts=0），是因为官方 API 实测每轮远快于线上假设的 17s/轮；
+若线上按 17s/轮 × 9 轮 ≈ 153s 运行，会先触 100s 硬墙，超时率会高于本次观测。本地/官方 API 观测耗时不可外推线上。
