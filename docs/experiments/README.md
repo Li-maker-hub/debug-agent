@@ -79,3 +79,17 @@ and contain no task-specific entity names, answers, or task IDs.
 - **Decision: adopt**. Skill change and proposal package are committed; the new threshold
   rule and failure subtype evidence are recorded in the table above. Official API latency
   is not extrapolated to online serving.
+
+### P0-C G5 Best-of-N=3（2026-12-27，部分完成：余额 402 中断）
+
+- **配置**：校准后 G4（`HB_PLAN=1 HB_VERIFY=1 HB_REFLECTION=1 HB_MODEL_ROUTING=0`）+ `HB_SAMPLES=3`，hard2_ab 12 题，官方 API `deepseek-flash` `--parallel 1` `--timeout 200`；先 `--only h2_w03` 探活 `evals/hard2_ab_runs/20261227_122921` 1/1（3 samples，30 轮，325,947 token，160.8s）。
+- **全量 run**：`evals/hard2_ab_runs/20261227_123218`（12:32:18–12:48:01，wall 943.156s）。**注意**：显式 `HB_SAMPLES=3` 按现有语义覆盖所有题目（metrics `samples_enabled_tasks=12/12`、`samples_total=36`、`avg=3.0`），不是任务书预期的“6 hard×3 + 6 medium×1 = 24 题次”；未改代码语义。
+- **中断事实**：前 9 题（h2_w01/w03/t01/t03/c01/c03/r01/r03/k01）全部成功；从 h2_k03 起 API 返回 `HTTP 402 Insufficient Balance`，h2_k03、h2_f01、h2_f03 三题在 ~23s 内 `model_unavailable`（未进入有效模型调用、tokens=null），随后 `metrics.json` 记 `timeouts=3`、`health.ok=false`。查询余额 `-0.01 CNY`（`is_available=false`）。**未删除 run 目录、未重试、未把 3 个无效题当质量失败/成功**；按规则 G5 全量标 **skipped/partial（额度耗尽）**。
+- **结果表（G5 只取有效 9 题） vs 校准后 G4**：
+
+| 组 | 有效 n | 成功率（有效题） | hard 分项 | avg_rounds | 平均 Token / 总 Token | 平均耗时（有效题） | 采样触发/方式 |
+|---|---:|---:|---|---:|---:|---:|---|
+| G4 v6 `20261227_120222` | 12 | 10/12 = 83.33% | 6/6（medium 4/6） | 12.833 | 115,424.6 / 1,385,095 | 31.214s（wall 374.8s） | 1 sample/task（显式 `HB_SAMPLES=1`） |
+| G5 `20261227_123218` 有效题 | 9 | **9/9 = 100%** | 5/5（file hard 因 402 无效；medium 4/4） | 17.0（hard 17.4 / medium 16.5） | 165,331.2 / 1,487,981（hard 169,257 / medium 160,424） | 96.97s（hard 97.65 / medium 96.12；raw wall 943.2s） | 12/12 启用 ×3，共 36 槽；majority 9/9；selected_index 1=8、2=1；7 题三样本答案一致、2 题两值 |
+
+- **结论如实写**：G5 全量 12 题因 API 余额耗尽**未完成，full G5 口径为 skipped/partial（9 题有效 + 3 题 invalid_402）**，不能把 raw `9/12=75%` 当作质量结果（其中 3 个是 402 无效样本），也无法给出完整 12 题 hard/medium 对比或 Best-of-N 的稳健结论。有效 9 题全部通过（含 4 个 medium、5 个 hard），相对 G4 单样本并不显示 hard 明确加分；成本上有效题平均耗时 96.97s vs G4 31.21s（约 3.1×）、平均 Token 165,331 vs 115,425（约 +43%），且显式 `HB_SAMPLES=3` 实测对全部题生效（36 槽），性价比不佳。需等账号充值/额度恢复后，按 hard-only 语义（不显式给 medium 设 3）重跑 G5 才能裁定。

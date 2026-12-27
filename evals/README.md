@@ -548,3 +548,19 @@ python run_real_eval.py --tasks evals/hard/tasks.jsonl --answers evals/hard/answ
 | v6 校准后 | `20261227_120222` | **10/12 = 83.33%**（file 1/2、web 1/2，其余 2/2；hard 6/6、medium 4/6） | 12.833 | 115,424.6 / 1,385,095 | 31.214s / 374.8s | pass 12 / revise 0（2 warnings） | 0 |
 
 - 结论：v6 消除 9 个误伤（revise 10→0）、avg_elapsed −3.8%，但成功率 −1 题未达 ≥11/12 目标；失败 h2_w03、h2_f03 均为模型拒答 `无法确定`（verify 证据不足降级 pass+warning；旧轮 h2_f03 是正确候选被误 revise 保留）。n=12 单题=8.33pt，波动不可归因于 verifier；不对拒答做碰运气 reflection。官方 API 耗时不可外推线上。
+
+#### P0-B 门槛修正 + 提案 02（2026-12-27）
+
+- **门槛更新**（`docs/experiments/README.md`、`scripts/playbook_propose.py` 模板）：回滚条件改为 `--repeat 2` 均值差 >0.5pt，或单次差 >1 题（n=120 时 >0.83pt）且 OOD 不升/下降；单次仅 1 题差须补一次 `--repeat 2` 再裁定（避免 ±2 题噪声下单次 0.5pt 规则 veto 一切提案）。提案 01 保留旧门槛下 reject 记录，新门槛自提案 02 起适用。
+- **failure_miner 子模式**：`scripts/failure_miner.py` 增加通用 `wrong_answer` 子类型（format_whitespace / format / unit / multi_field / numeric / reasoning）及 `metrics_only_unclassified`，不把答案或 gold 写入报告；新报告 `diagnostics/failure_miner_20261227_121420.{md,json}`（5 runs / 282 tasks / 267 passed / 15 failed；wrong_answer 11，其中可分类 7：format_whitespace=2、format=2、reasoning=2、numeric=1，unit/multi_field=0；cal1 4 条 metrics-only 单列）。格式族（空格+格式）=4/7=57.1% 为主因，crypto 占其中 3/4；新增单测 2 条（failure_miner 子类型不泄露答案 + playbook_propose 目标/门槛文案）。
+- **提案 02**：`docs/experiments/proposals/02_format_family_answer_guard.{md,_playbook.md}`，目标 `skills/crypto_cipher/`（追加通用最终答案格式/空格/Python repr 防护步骤与反模式，同步 skill.json 五字段）。验证链：`skill_lint` 11 playbooks 0 errors；`evals/run_eval.py` 11/11；官方 API `deepseek-flash` `--parallel 1` 先探活 1 题（heldout `20261227_121535` 1/1、OOD `20261227_122439` 1/1），A/B 新目录：
+  - heldout before `heldout_runs/20261227_111801` 118/120=98.33%（cited 90.0%/80.33%）→ after `heldout_runs/20261227_121550` 118/120=98.33%（avg_rounds 3.6，总 Token 1,357,246，avg_elapsed 4.152s；cited **110/120=91.67%**，coverage **82.5%**；2 失败均 `retrieval_miss`），0pt 无回滚触发。
+  - OOD before `ood_runs/20261227_112713` 36/36=100%（cited 88.89%/80.79%）→ after `ood_runs/20261227_122456` 36/36=100%（avg_rounds 3.694，总 Token 426,699，avg_elapsed 4.551s；cited 32/36=88.89%，coverage **81.81%**），0pt。
+- 结论：**adopt**，已提交 skill 变更与提案留档；记录表见 `docs/experiments/README.md`。
+
+#### P0-C / Phase 6 收口（2026-12-27）
+
+- **G5 Best-of-N=3**：探活 `hard2_ab_runs/20261227_122921`（h2_w03，1/1）后全量 `hard2_ab_runs/20261227_123218`：有效 9/9 全部通过（hard 5/5、medium 4/4）；h2_k03、h2_f01、h2_f03 因余额耗尽 HTTP 402 `model_unavailable`（invalid，不作质量口径），余额 `-0.01 CNY`；full G5 标 **skipped/partial**。显式 `HB_SAMPLES=3` 现有语义覆盖全部 12 题（36 采样槽），非仅 hard；有效题 avg_rounds 17.0、avg_tokens 165,331.2 / 总 1,487,981、avg_elapsed 96.97s（G4 v6：12.833 / 115,424.6 / 31.214s）。官方 API 耗时不可外推线上。
+- **T16/T17 纯重构**：`dsh/loop.py` 2640 → 370 行（`dsh/state.py` 103，`dsh/phases/{plan,research,finalize,verify,gate}.py`）；`dsh/agent_contract.py` 1430 → 75 行 re-export 兼容层（`contract_text.py` 228、`output_contract.py` 400、`uncertainty.py` 188、`tool_result.py` 272、`answer_gate.py` 358）。`python -m unittest discover -s tests` 292 tests OK；`evals/run_eval.py` 11/11；PS5.1 `scripts/check.ps1` 全绿；ruff ok；`bash scripts/ci.sh` 全绿。
+- **模型复跑**：T16/T17 后因 API 余额 402 未重跑 heldout/OOD（按规则 skipped，不伪造/不充数），最新模型成绩仍为 heldout 118/120（98.33%，cited 91.67%）、OOD 36/36（100%，cited 88.89%）；纯重构由全量单测与 11/11 离线回放覆盖。
+- **T18 文档/CI**：新增 `docs/ARCHITECTURE.md`、`scripts/ci.sh`、`.github/workflows/ci.yml`；`evals/live_web/` 仍 draft 不冻结。
