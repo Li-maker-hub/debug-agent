@@ -34,6 +34,7 @@ def _new_gate_report() -> Dict[str, Any]:
         "submission_blocked": False,
         "candidate_conflicts": [],
         "rejected_candidates": [],
+        "refusal_rescue": {},
     }
 
 @dataclass

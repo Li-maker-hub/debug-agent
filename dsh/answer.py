@@ -136,6 +136,22 @@ def is_abstain_answer(text: str) -> bool:
     ))
 
 
+def is_refusal_candidate(text: str) -> bool:
+    """Return True for a pure abstention/placeholder candidate before rescue.
+
+    Covers the shared abstention matcher plus the common generic refusal
+    placeholders (normalized by lowercasing and stripping whitespace/punctuation).
+    Mixed multi-field answers with a concrete field are not treated as refusals.
+    """
+    t = str(text or "").strip()
+    if not t:
+        return False
+    if is_abstain_answer(t):
+        return True
+    norm = re.sub(r"[\s。.!！;；,，:：\"'“”]+", "", t).lower()
+    return norm in {"无法确定", "不确定", "unabletodetermine", "unknown"}
+
+
 def _answers_conflict(a: str, b: str) -> bool:
     """True when two compact final answers disagree on their concrete value."""
     def norm(s: str) -> str:

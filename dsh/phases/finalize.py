@@ -629,6 +629,7 @@ class FinalizePhaseMixin:
             computed_candidate = self._run_finalizers(final_timeout)
         self._apply_final_answer_fallbacks(computed_candidate)
         self._run_verify_phase()
+        self._run_refusal_rescue()
         self._run_final_gate()
 
 

@@ -1,14 +1,18 @@
 """Phase mixin GatePhaseMixin (T16 pure refactor from dsh.loop)."""
 from __future__ import annotations
 
+import json
+import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
 
+from ..agent_contract import validate_answer
 from ..answer import (
     clean_final_answer,
     coverage_gate_issue,
     is_abstain_answer,
+    is_refusal_candidate,
     submission_fallback_answer,
 )
 from ..config import settings
@@ -19,9 +23,11 @@ from ..model import (
 from ..plan_verify import (
     build_revision_plan,
     max_reflection_attempts,
+    refusal_rescue_enabled,
     reflection_enabled,
     verify_trigger_reason,
 )
+from ..prompts import REFUSAL_RESCUE_PROMPT
 
 def log(msg: str) -> None:
     """Resolve through dsh.loop so existing patch points keep working."""
@@ -31,6 +37,142 @@ def log(msg: str) -> None:
 
 class GatePhaseMixin:
     """Phase methods extracted unchanged from AgentLoop."""
+
+    def _run_refusal_rescue(self) -> None:
+        """P0-2: rescue an abstaining candidate when evidence exists.
+
+        Runs after finalize/verify and before the final gate. A single tool-less
+        call is allowed to replace a pure abstention with an evidence-backed
+        answer. Any failure keeps the original candidate.
+        """
+        st = self.state
+        report: Dict[str, Any] = {
+            "triggered": False,
+            "accepted": False,
+            "rescued_answer": "",
+            "reason": "not_refusal",
+        }
+
+        def _record() -> None:
+            st.gate_report["refusal_rescue"] = dict(report)
+            st.trace.add("refusal_rescue", **report)
+
+        if not refusal_rescue_enabled():
+            report["reason"] = "disabled"
+            _record()
+            return
+        if not is_refusal_candidate(st.answer):
+            report["reason"] = "not_refusal"
+            _record()
+            return
+        if st.memory is None or st.memory.evidence_count() <= 0:
+            report["reason"] = "no_evidence"
+            _record()
+            return
+
+        report["triggered"] = True
+        remaining = st.hard_deadline - time.time()
+        if remaining < 6.0:
+            report["reason"] = "skipped_budget"
+            log("refusal rescue skipped: insufficient remaining budget")
+            _record()
+            return
+        timeout = min(20.0, max(1.0, remaining - 1.5))
+        issues = list((st.verify_report or {}).get("issues") or [])
+        plan = build_revision_plan(
+            "refusal", ["candidate_abstained_with_evidence"], issues, 1,
+        )
+        digest = st.memory.digest(max_chars=7000, max_tokens=2800)
+        request_messages = [
+            {"role": "system", "content": REFUSAL_RESCUE_PROMPT},
+            {
+                "role": "user",
+                "content": (
+                    f"Task:\n{st.prompt[:6000]}\n\n"
+                    "Revision plan:\n" + "\n".join(plan) + "\n\n"
+                    f"Evidence digest:\n{digest}\n\n"
+                    f"Original abstaining candidate:\n{str(st.answer or '')[:1000]}"
+                ),
+            },
+        ]
+        try:
+            msg = self._call_llm(
+                "refusal_rescue", request_messages,
+                tools=None, tool_choice="none",
+                max_tokens=2048, timeout=timeout, temperature=0.0,
+                retries=0,
+                deadline=min(st.hard_deadline - 1.5, time.time() + 20.0),
+            )
+        except Exception as exc:
+            report["reason"] = "model_error"
+            log(f"refusal rescue model call failed: {sanitize_error(str(exc), self.key)[:200]}")
+            _record()
+            return
+
+        raw = str(msg.get("content") or "").strip()
+        fence = re.fullmatch(r"```(?:json)?\s*\n?(.*?)\n?```", raw, re.S | re.I)
+        if fence:
+            raw = fence.group(1).strip()
+        try:
+            payload = json.loads(raw)
+        except Exception:
+            payload = None
+        if (
+            not isinstance(payload, dict)
+            or not isinstance(payload.get("answer"), str)
+            or not isinstance(payload.get("evidence_ids"), list)
+            or any(not isinstance(x, str) for x in payload.get("evidence_ids") or [])
+        ):
+            report["reason"] = "invalid_json"
+            _record()
+            return
+
+        cleaned = clean_final_answer(payload["answer"], st.prompt, st.contract).strip()
+        if not cleaned or is_refusal_candidate(cleaned):
+            report["reason"] = "still_refusal"
+            _record()
+            return
+
+        valid_ids = [str(item.get("id") or "") for item in st.memory.evidence_report()]
+        valid_set = {x for x in valid_ids if x}
+        accepted_ids: List[str] = []
+        for token in payload.get("evidence_ids") or []:
+            tkn = str(token or "").strip()
+            if tkn.isdigit():
+                tkn = f"E{tkn}"
+            elif tkn.upper().startswith("E") and tkn[1:].isdigit():
+                tkn = tkn.upper()
+            if tkn in valid_set and tkn not in accepted_ids:
+                accepted_ids.append(tkn)
+        if not accepted_ids:
+            report["reason"] = "no_valid_evidence_ids"
+            _record()
+            return
+
+        check = validate_answer(
+            cleaned,
+            st.contract,
+            evidence_count=st.memory.evidence_count(),
+            tool_round_done=st.tool_round_done,
+            needs_tool=st.needs_tool_round,
+            allow_uncertain=False,
+            prompt_for_contract=st.prompt,
+        )
+        if not check.get("ok"):
+            reasons = [str(x) for x in (check.get("reasons") or [])[:4]]
+            report["reason"] = "validation_failed" + (":" + ",".join(reasons) if reasons else "")
+            _record()
+            return
+
+        st.answer = cleaned
+        st.finalizer_payload = {"inline_evidence_ids": accepted_ids[:5]}
+        report.update({
+            "accepted": True,
+            "rescued_answer": cleaned,
+            "reason": "accepted",
+        })
+        log(f"refusal rescue accepted answer: {cleaned[:160]!r}")
+        _record()
 
     def _attempt_gate_retry(self, reasons: List[str], pending_collected: int,
                             retry_timeout: float, final_gate: Dict[str, Any],
@@ -277,6 +419,7 @@ class GatePhaseMixin:
             "candidate_conflicts": list(st.gate_report.get("candidate_conflicts") or []),
             "rejected_candidates": list(st.gate_report.get("rejected_candidates") or []),
             "verify": dict(st.verify_report or {}),
+            "refusal_rescue": dict(st.gate_report.get("refusal_rescue") or {}),
             "reflection_attempts": list(st.reflection_attempts or []),
         }
         st.gate_report = gate_report

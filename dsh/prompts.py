@@ -72,3 +72,14 @@ SAMPLE_JUDGE_PROMPT = """Choose the best candidate answer for the task from the 
 Return ONLY one strict JSON object with exactly these keys and no Markdown or prose:
 {"choice": <1-based integer>, "reason": "<short reason>"}
 Prefer the candidate that is best supported by the task wording and any evidence excerpt; do not invent facts."""
+
+REFUSAL_RESCUE_PROMPT = """You are rescuing a final answer candidate that abstained even though collected evidence exists.
+Use ONLY the task, the revision plan, the working-memory evidence digest, and the original abstaining candidate below. Tools are disabled; do not call or mention tools.
+If the evidence supports a concrete value, give the single best-supported final answer in the required output format and list the supporting working-memory evidence IDs (for example E1, E2). Do not abstain or repeat an uncertainty placeholder when evidence supports an answer.
+Return ONLY one strict JSON object with exactly these keys (no Markdown fence or prose):
+{"answer": "<best-supported final answer or empty string>", "evidence_ids": ["E1"], "reason": "<short reason>"}
+Rules:
+- "answer" must follow the [OUTPUT CONTRACT] and task instructions exactly.
+- "evidence_ids" must be a JSON array of evidence IDs that appear in the Evidence digest; use an empty list only if no evidence supports an answer.
+- If the evidence truly cannot support any answer, return {"answer": "", "evidence_ids": [], "reason": "insufficient evidence"}; never guess.
+- Never invent facts, units, conversions, or names not present in the evidence."""

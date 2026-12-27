@@ -52,15 +52,35 @@ def verify_trigger_reason(
     return None
 
 
+def refusal_rescue_enabled() -> bool:
+    """HB_REFUSAL_RESCUE defaults on; 0 disables the post-finalize rescue."""
+    return _env_bool("HB_REFUSAL_RESCUE", True)
+
+
+def sample_scope_is_hard_only() -> bool:
+    """HB_SAMPLES_SCOPE=hard limits an explicit HB_SAMPLES override to hard tasks."""
+    return str(os.environ.get("HB_SAMPLES_SCOPE") or "all").strip().lower() == "hard"
+
+
 def resolve_sample_count(label: str) -> int:
-    """HB_SAMPLES overrides; otherwise hard tasks default to 3, others to 1."""
+    """Resolve Best-of-N count.
+
+    HB_SAMPLES overrides the count (clamped 1-5). By default (HB_SAMPLES_SCOPE
+    unset or ``all``) the override applies to every task, preserving historical
+    behavior. With ``HB_SAMPLES_SCOPE=hard`` the override applies only to hard
+    tasks; other labels stay at 1. When HB_SAMPLES is unset, hard tasks default
+    to 3 and others to 1 regardless of scope.
+    """
     raw = os.environ.get("HB_SAMPLES")
     if raw is not None and raw.strip():
         try:
             n = int(raw.strip())
         except ValueError:
             n = 1
-        return max(1, min(5, n))
+        n = max(1, min(5, n))
+        if sample_scope_is_hard_only() and label != "hard":
+            return 1
+        return n
     return 3 if label == "hard" else 1
 
 

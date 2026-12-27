@@ -568,6 +568,13 @@ def normalize_records(
         samples = rec.get("samples") if isinstance(rec.get("samples"), dict) else (
             gate_obj.get("samples") if isinstance(gate_obj.get("samples"), dict) else {}
         )
+        rescue = rec.get("refusal_rescue") if isinstance(rec.get("refusal_rescue"), dict) else (
+            gate_obj.get("refusal_rescue") if isinstance(gate_obj.get("refusal_rescue"), dict) else {}
+        )
+        rescue_triggered = bool(rescue.get("triggered"))
+        rescue_accepted = bool(rescue.get("accepted"))
+        rescue_rescued = rescue_accepted and bool(str(rescue.get("rescued_answer") or "").strip())
+        rescue_reason = str(rescue.get("reason") or "")
         routing = rec.get("model_routing") if isinstance(rec.get("model_routing"), dict) else {}
         model_usage = rec.get("model_usage") if isinstance(rec.get("model_usage"), dict) else {}
         plan = rec.get("plan") if isinstance(rec.get("plan"), dict) else {}
@@ -629,6 +636,10 @@ def normalize_records(
             "verify_triggered": verify_triggered,
             "verify_verdict": verify_verdict,
             "verify_corrected_used": verify_corrected,
+            "refusal_rescue_triggered": rescue_triggered,
+            "refusal_rescue_accepted": rescue_accepted,
+            "refusal_rescue_rescued": rescue_rescued,
+            "refusal_rescue_reason": rescue_reason,
             "samples_enabled": samples_enabled,
             "samples_count": samples_count if samples_enabled else 1,
             "routing_enabled": routing_enabled,
@@ -764,6 +775,8 @@ def compute_metrics(records: List[Dict[str, Any]]) -> Dict[str, Any]:
     routed_models: Dict[str, int] = {}
     model_usage_agg: Dict[str, Dict[str, float]] = {}
     verify_triggered = verify_corrected = samples_enabled = routing_enabled = 0
+    rescue_triggered = rescue_accepted = rescue_rescued = 0
+    rescue_reasons: Dict[str, int] = {}
     samples_total = 0
     for r in records:
         src = str(r.get("plan_source") or "none")
@@ -774,6 +787,15 @@ def compute_metrics(records: List[Dict[str, Any]]) -> Dict[str, Any]:
             verify_verdicts[verdict] = verify_verdicts.get(verdict, 0) + 1
         if r.get("verify_corrected_used"):
             verify_corrected += 1
+        if r.get("refusal_rescue_triggered"):
+            rescue_triggered += 1
+        if r.get("refusal_rescue_accepted"):
+            rescue_accepted += 1
+        if r.get("refusal_rescue_rescued"):
+            rescue_rescued += 1
+        reason = str(r.get("refusal_rescue_reason") or "")
+        if reason:
+            rescue_reasons[reason] = rescue_reasons.get(reason, 0) + 1
         if r.get("samples_enabled"):
             samples_enabled += 1
             samples_total += int(r.get("samples_count") or 1)
@@ -825,6 +847,11 @@ def compute_metrics(records: List[Dict[str, Any]]) -> Dict[str, Any]:
         "verify_triggered_ratio": round(verify_triggered / n, 4) if n else 0.0,
         "verify_verdicts": verify_verdicts,
         "verify_corrected_used_tasks": verify_corrected,
+        "refusal_rescue_triggered_tasks": rescue_triggered,
+        "refusal_rescue_triggered_ratio": round(rescue_triggered / n, 4) if n else 0.0,
+        "refusal_rescue_accepted_tasks": rescue_accepted,
+        "refusal_rescue_rescued_tasks": rescue_rescued,
+        "refusal_rescue_reasons": rescue_reasons,
         "samples_enabled_tasks": samples_enabled,
         "samples_enabled_ratio": round(samples_enabled / n, 4) if n else 0.0,
         "samples_total": samples_total if samples_enabled else n,
@@ -974,6 +1001,9 @@ def format_markdown(metrics: Dict[str, Any]) -> str:
             f"| Verify 触发 | {p1.get('verify_triggered_tasks', 0)}/{metrics.get('n', 0)} "
             f"({p1.get('verify_triggered_ratio', 0) * 100:.1f}%) [{verdict_text}] |",
             f"| Verify corrected_used | {p1.get('verify_corrected_used_tasks', 0)} |",
+            f"| Refusal rescue 触发/接受/救回 | {p1.get('refusal_rescue_triggered_tasks', 0)}"
+            f" / {p1.get('refusal_rescue_accepted_tasks', 0)}"
+            f" / {p1.get('refusal_rescue_rescued_tasks', 0)} |",
             f"| Best-of-N 启用 | {p1.get('samples_enabled_tasks', 0)}/{metrics.get('n', 0)} "
             f"({p1.get('samples_enabled_ratio', 0) * 100:.1f}%), avg samples={p1.get('samples_avg_per_task', 1.0)} |",
             f"| 模型路由启用 | {p1.get('routing_enabled_tasks', 0)}/{metrics.get('n', 0)} "
