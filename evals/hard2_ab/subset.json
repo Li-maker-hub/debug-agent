@@ -1,0 +1,97 @@
+{
+  "source": "evals/hard2",
+  "frozen_source": true,
+  "n": 12,
+  "downgraded_from": 20,
+  "downgrade_reason": "官方 API 余额 8.71 CNY（额度紧张），且单题探活 h2_w03 即耗 257,427 tokens/63s；为保证 G1/G4、线上剖面与 T15 复验完成，按任务书允许降级为 12 题（≥6 hard）。",
+  "method": "each of 6 categories: first hard by id + first medium by id (deterministic, no cherry-pick)",
+  "counts": {
+    "total": 12,
+    "hard": 6,
+    "medium": 6,
+    "simple": 0,
+    "by_category": {
+      "web": 2,
+      "table": 2,
+      "code": 2,
+      "reasoning": 2,
+      "crypto": 2,
+      "file": 2
+    }
+  },
+  "items": [
+    {
+      "id": "h2_w01",
+      "category": "web",
+      "label": "hard",
+      "prompt_sha256": "bc7974596d4ee49a"
+    },
+    {
+      "id": "h2_w03",
+      "category": "web",
+      "label": "medium",
+      "prompt_sha256": "2d4a1d223ae56e91"
+    },
+    {
+      "id": "h2_t01",
+      "category": "table",
+      "label": "hard",
+      "prompt_sha256": "22ccfe71c68f0a81"
+    },
+    {
+      "id": "h2_t03",
+      "category": "table",
+      "label": "medium",
+      "prompt_sha256": "f09165fd8ddcd96a"
+    },
+    {
+      "id": "h2_c01",
+      "category": "code",
+      "label": "hard",
+      "prompt_sha256": "15af451db0cd7677"
+    },
+    {
+      "id": "h2_c03",
+      "category": "code",
+      "label": "medium",
+      "prompt_sha256": "95a95130dc0369e4"
+    },
+    {
+      "id": "h2_r01",
+      "category": "reasoning",
+      "label": "hard",
+      "prompt_sha256": "165245435f5c701a"
+    },
+    {
+      "id": "h2_r03",
+      "category": "reasoning",
+      "label": "medium",
+      "prompt_sha256": "1a8cc475d20e8b26"
+    },
+    {
+      "id": "h2_k01",
+      "category": "crypto",
+      "label": "hard",
+      "prompt_sha256": "7b9f700ef00e17de"
+    },
+    {
+      "id": "h2_k03",
+      "category": "crypto",
+      "label": "medium",
+      "prompt_sha256": "60be6b2593083f55"
+    },
+    {
+      "id": "h2_f01",
+      "category": "file",
+      "label": "hard",
+      "prompt_sha256": "9cd2e59068cfa7c9"
+    },
+    {
+      "id": "h2_f03",
+      "category": "file",
+      "label": "medium",
+      "prompt_sha256": "9956086b9cff7b11"
+    }
+  ],
+  "notes": "hard2 frozen files are read-only; tasks.jsonl/answers.jsonl are filtered copies. audit-suspect GT will be marked * in reports."
+}

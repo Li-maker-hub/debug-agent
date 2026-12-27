@@ -1,0 +1,12 @@
+{"id": "h2_w01", "category": "web", "answer": "S2:WY54ZK:4", "grader": "exact"}
+{"id": "h2_w03", "category": "web", "answer": "S2:YMOKSQUWSK0BRWGY4MYG8OFT:18", "grader": "exact"}
+{"id": "h2_t01", "category": "table", "answer": "S2:MEURWOF5ZPZ:8", "grader": "exact"}
+{"id": "h2_t03", "category": "table", "answer": "S2:5TZKVKYL:6", "grader": "exact"}
+{"id": "h2_c01", "category": "code", "answer": "S2:AMEK04TF8OFT:9", "grader": "exact"}
+{"id": "h2_c03", "category": "code", "answer": "S2:4MOE8BOF:6", "grader": "exact"}
+{"id": "h2_r01", "category": "reasoning", "answer": "S2:DFHYCOK:5", "grader": "exact"}
+{"id": "h2_r03", "category": "reasoning", "answer": "S2:GFXEGQG:5", "grader": "exact"}
+{"id": "h2_k01", "category": "crypto", "answer": "OZMGVIM SROO HVEVM", "grader": "exact"}
+{"id": "h2_k03", "category": "crypto", "answer": "ROBRAH YEK EULB", "grader": "exact"}
+{"id": "h2_f01", "category": "file", "answer": "S2:DTM5YFHOZPW1ICCERPMWZSG3IPJOZPVCRAF8IFG:29", "grader": "exact"}
+{"id": "h2_f03", "category": "file", "answer": "S2:YB04DS:4", "grader": "exact"}
