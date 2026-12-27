@@ -138,6 +138,7 @@ class FetchProviders:
     health: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     search_cache: Dict[str, str] = field(default_factory=dict)
     cooldown_seconds: float = field(default_factory=lambda: provider_cooldown_seconds())
+    browser_fallbacks: int = 0
 
 
 @dataclass
@@ -249,11 +250,13 @@ class FetchService:
     """Web search/fetch/crawl service with injected collaborators."""
 
     def __init__(self, workspace: Any, providers: FetchProviders,
-                 net_policy: FetchNetPolicy, downloader: FetchDownloader) -> None:
+                 net_policy: FetchNetPolicy, downloader: FetchDownloader,
+                 browser: Any = None) -> None:
         self.workspace = workspace
         self.providers = providers
         self.net_policy = net_policy
         self.downloader = downloader
+        self.browser = browser
 
     def is_seen_url(self, url: str) -> bool:
         return _url_seen_key(url) in self.net_policy.seen_urls
@@ -787,6 +790,121 @@ class FetchService:
                 break
         return resp, client_redirects
 
+    @staticmethod
+    def _is_js_shell_response(resp: Dict[str, Any]) -> bool:
+        """Detect a 200 HTML shell whose visible text is tiny/script-dominated."""
+        if int(resp.get("status") or 0) != 200:
+            return False
+        ctype = str(resp.get("content_type") or "").lower()
+        raw = resp.get("raw") or b""
+        if not raw:
+            return False
+        low_head = raw[:1200].lower()
+        if "html" not in ctype and "text" not in ctype and b"<html" not in low_head and b"<body" not in low_head:
+            return False
+        try:
+            html_text = decode_bytes(raw, ctype)
+        except Exception:
+            return False
+        low = html_text.lower()
+        markers = ("__next_data__", "ytinitialdata", "window.__initial_state__")
+        has_marker = any(m in low for m in markers)
+        has_script = "<script" in low
+        if not has_marker and not has_script:
+            return False
+        script_chars = sum(len(m.group(0)) for m in re.finditer(r"(?is)<script.*?</script>", html_text))
+        stripped = re.sub(r"(?is)<script.*?</script>|<style.*?</style>|<noscript.*?</noscript>", " ", html_text)
+        stripped = re.sub(r"(?s)<[^>]+>", " ", stripped)
+        visible = re.sub(r"\s+", " ", html_lib.unescape(stripped)).strip()
+        if has_marker and len(visible) < 800:
+            return True
+        ratio = script_chars / max(1, len(html_text))
+        if has_script and (len(visible) < 300 or ratio >= 0.35):
+            return True
+        return False
+
+    def _try_browser_fallback(
+        self, url: str, focus: str, max_chars: int, reason: str,
+    ) -> Optional[str]:
+        """Render a blocked/JS-shell page with the existing headless browser."""
+        if not getattr(settings, "browser_fallback_enabled", True):
+            return None
+        browser = getattr(self, "browser", None)
+        if browser is None:
+            return None
+        if self.providers.browser_fallbacks >= 2:
+            log(f"browser fallback skipped: max 2 attempts reached ({reason})")
+            return None
+        try:
+            remaining = (settings.started + settings.soft_deadline_seconds) - time.time()
+        except Exception:
+            remaining = 0.0
+        if remaining < 15.0:
+            log(f"browser fallback skipped: insufficient budget {remaining:.1f}s < 15s ({reason})")
+            return None
+        if not re.match(r"^https?://", str(url or ""), re.I):
+            return None
+        try:
+            if is_private_host(url):
+                return None
+        except Exception:
+            return None
+        avail = getattr(browser, "is_available", None)
+        if callable(avail):
+            try:
+                if not avail():
+                    log(f"browser fallback unavailable: {getattr(browser, 'unavailable_reason', lambda: 'n/a')()}")
+                    return None
+            except Exception as exc:
+                log(f"browser fallback availability check failed: {type(exc).__name__}: {exc}")
+                return None
+        self.providers.browser_fallbacks += 1
+        try:
+            raw_out = browser.execute({
+                "action": "open",
+                "url": url,
+                "wait_ms": 600,
+                "screenshot": False,
+                "max_chars": min(6000, max(500, int(max_chars))),
+            })
+        except Exception as exc:
+            log(f"browser fallback failed: {type(exc).__name__}: {exc}")
+            return None
+        if not isinstance(raw_out, str) or not raw_out.startswith("BROWSER OPEN ok"):
+            log(f"browser fallback failed: {str(raw_out or '')[:160]}")
+            return None
+        final_url = url
+        title = ""
+        saved_html = ""
+        body_lines: List[str] = []
+        in_body = False
+        for line in raw_out.splitlines():
+            if not in_body:
+                if line.startswith("final_url="):
+                    final_url = line.split("=", 1)[1].strip() or url
+                elif line.startswith("title="):
+                    title = line.split("=", 1)[1].strip().strip("'\"")
+                elif line.startswith("Saved HTML:"):
+                    rest = line.split(":", 1)[1].strip()
+                    saved_html = rest.split(" ", 1)[0] if rest else ""
+                elif line.startswith("text_chars="):
+                    in_body = True
+                continue
+            body_lines.append(line)
+        body = "\n".join(body_lines).strip()
+        if not body:
+            log(f"browser fallback produced no visible text ({reason})")
+            return None
+        header = f"URL: {final_url}\nHTTP: 200\n"
+        if title:
+            header += f"Title: {title}\n"
+        if saved_html:
+            header += f"Saved: {saved_html}\n"
+        header += f"fallback=browser reason={reason}\n"
+        header += f"Full length: {len(body)} chars\n"
+        out = header + "\n" + self._filter_focus(body, focus, max_chars)
+        return out[: max_chars + 1200]
+
     def _check_fetch_status(
         self, resp: Dict[str, Any], url: str, host_key: str,
         client_redirects: List[str], cache_key: Any,
@@ -1005,7 +1123,34 @@ class FetchService:
         resp, client_redirects = self._follow_client_redirects(resp, url)
         early = self._check_fetch_status(resp, url, host_key, client_redirects, cache_key)
         if early is not None:
+            if int(resp.get("status") or 0) in (403, 412, 451):
+                fb = self._try_browser_fallback(
+                    url, focus, max_chars, f"http_{int(resp.get('status') or 0)}",
+                )
+                if fb is not None:
+                    self.net_policy.dead_hosts.pop(host_key, None)
+                    self.net_policy.fetch_cache[cache_key] = fb
+                    return fb
             return early
+        if self._is_js_shell_response(resp):
+            duplicate_shell = False
+            try:
+                _shell_html = decode_bytes(resp.get("raw") or b"", str(resp.get("content_type") or ""))
+                _, _shell_text, _ = self._html_to_text(_shell_html)
+                _visible = re.sub(r"\s+", "", _shell_text)
+                _page_hash = hashlib.sha1(_visible.encode("utf-8", "replace")).hexdigest()
+                _first_url = self.net_policy.seen_short_pages.get(_page_hash)
+                if _first_url and _first_url != resp.get("final_url"):
+                    duplicate_shell = True
+                elif len(_visible) < 220:
+                    self.net_policy.seen_short_pages[_page_hash] = str(resp.get("final_url") or url)
+            except Exception:
+                duplicate_shell = False
+            if not duplicate_shell:
+                fb = self._try_browser_fallback(url, focus, max_chars, "js_shell")
+                if fb is not None:
+                    self.net_policy.fetch_cache[cache_key] = fb
+                    return fb
         status = resp["status"]
         final_url = resp["final_url"]
         ctype = resp["content_type"]

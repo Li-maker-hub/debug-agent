@@ -63,6 +63,9 @@ class Settings:
     browser_tool_enabled: bool = field(
         default_factory=lambda: _env_bool("HB_BROWSER", True)
     )
+    browser_fallback_enabled: bool = field(
+        default_factory=lambda: _env_bool("HB_BROWSER_FALLBACK", True)
+    )
     apply_patch_enabled: bool = field(
         default_factory=lambda: _env_bool("HB_APPLY_PATCH", True)
     )

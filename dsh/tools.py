@@ -61,11 +61,12 @@ class ToolExecutor:
         self.seen_urls: set = self.net_policy.seen_urls
         self.session = self.downloader.session
         self.written_files: List[str] = []
+        self.browser = BrowserService(self)
         self.fetch = FetchService(
             self.workspace, self.providers, self.net_policy, self.downloader,
+            browser=self.browser,
         )
         self.sandbox = Sandbox(self)
-        self.browser = BrowserService(self)
 
     def close(self) -> None:
         """Release optional long-lived resources (headless browser)."""

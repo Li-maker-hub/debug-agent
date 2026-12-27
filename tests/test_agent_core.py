@@ -934,6 +934,7 @@ class Round3TraceRegressionTests(unittest.TestCase):
     def test_identical_short_js_shell_marks_domain_dead(self):
         with tempfile.TemporaryDirectory() as td:
             ex = dsh_tools.ToolExecutor(Path(td))
+            ex.fetch.browser = None
             shell = b"<html><body><div id='app'>loading</div><script>var x=1;</script></body></html>"
 
             def fake_read(url, timeout=14.0):
