@@ -470,8 +470,8 @@ python run_real_eval.py --tasks evals/hard/tasks.jsonl --answers evals/hard/answ
 
 - 从冻结 `hard2/tasks.jsonl` 固定抽 20 题计划因额度/耗时降级为 **12 题子集**（6 类×2，6 hard + 6 medium，`hard2` 内 12 hard 抽中 6 个），清单与答案另存 `hard2_ab/{subset.json,tasks.jsonl,answers.jsonl,README.md}`，未改冻结卷；子集不含 hard2 审计唯一 suspect `h2_k04`，表内无需 `*`。
 - 官方 DeepSeek API `deepseek-flash`，`--parallel 1`，每组先 `--only` 探活 1 题；实跑两组（G5 因余额/额度未跑，如实标记 skipped）：
-  - G1 baseline（`HB_PLAN=0 HB_VERIFY=0 HB_REFLECTION=0 HB_SAMPLES=1 HB_MODEL_ROUTING=0`）：run `hard2_ab_runs/20261227_101702`；**12/12 = 100%**（6 类全 100%）；avg_rounds 13.333；avg_tokens 108,459.3；总 tokens 1,301,512；avg_elapsed 25.999s / wall 312.0s；plan/verify/reflection/samples/routing 均 0。含探活消耗 257,427 tokens。
-  - G4 全开（`HB_PLAN=1 HB_VERIFY=1 HB_REFLECTION=1`，`HB_SAMPLES=1 HB_MODEL_ROUTING=0`）：run `hard2_ab_runs/20261227_102421`；**11/12 = 91.67%**（唯一错 `h2_w01`，web/hard；web 1/2，其余 5 类 2/2）；avg_rounds 11.667；avg_tokens 103,129.1；总 tokens 1,237,549；avg_elapsed 32.436s / wall 389.5s；plan 12/12（model8/fallback4）、verify 12（revise10/pass2，corrected_used 0）、reflection 1 任务/1 次、samples 0、routing 0。含探活消耗 338,875 tokens。
+  - G1 baseline（`HB_PLAN=0 HB_VERIFY=0 HB_REFLECTION=0 HB_SAMPLES=1 HB_MODEL_ROUTING=0`）：run `hard2_ab_runs/20261227_101702`；**12/12 = 100%**（6 类全 100%）；avg_rounds 13.333；avg_tokens 108,459.3；总 tokens 1,301,512；avg_elapsed 25.999s / wall 312.0s；plan/verify/reflection/samples/routing 均 0。含探活消耗另计 257,427 tokens（不含在 run 总 Token 1,301,512 内）。
+  - G4 全开（`HB_PLAN=1 HB_VERIFY=1 HB_REFLECTION=1`，`HB_SAMPLES=1 HB_MODEL_ROUTING=0`）：run `hard2_ab_runs/20261227_102421`；**11/12 = 91.67%**（唯一错 `h2_w01`，web/hard；web 1/2，其余 5 类 2/2）；avg_rounds 11.667；avg_tokens 103,129.1；总 tokens 1,237,549；avg_elapsed 32.436s / wall 389.5s；plan 12/12（model8/fallback4）、verify 12（revise10/pass2，corrected_used 0）、reflection 1 任务/1 次、samples 0、routing 0。含探活消耗另计 338,875 tokens（不含在 run 总 Token 1,237,549 内）。
   - G5（G4 + `HB_SAMPLES=3`）：**skipped**（当时余额 6.08，优先保留后续额度；未以无效样本充数）。
 
 | 组 | run | 成功率（总） | web | table | code | reasoning | crypto | file | avg_rounds | 平均 Token | 总 Token | 平均耗时 / wall | plan / verify / reflection 触发 |
@@ -519,4 +519,19 @@ python run_real_eval.py --tasks evals/hard/tasks.jsonl --answers evals/hard/answ
 
 - 新脚本读取多个 run 目录的 predictions/metrics/summary，按 8 类 failure_categories 聚合占比，提取 stage/gate/verify/tool/sandbox 与模式标签（空格格式/拒答/sandbox blocked/超时）top 特征，每类 ≤3 条脱敏样例（题面截断，不贴答案全文）；单测 `tests/test_failure_miner.py`。
 - 报告：`diagnostics/failure_miner_20261227_103337.md + .json`，覆盖 5 个 run：`hard_runs/20261226_224425`、`hard2_draft_runs/20261227_002052`、`20261227_002701`、`heldout_runs/20261227_095816`、`ood_runs/20261227_095438`；tasks 282 / passed 267 / failed 15；failure counts `retrieval_miss=1, gate_false_reject=2, wrong_answer=11, model_refusal=1`；top features `failure:wrong_answer=7, tool:run_command:parse_or_execution_error=4, refusal=3, stage:gate=2, stage:gate_fallback=2, mode:fallback_or_refusal=2, failure:gate_false_reject=2, mode:sandbox_blocked=2, tool:run_python:sandbox_blocked=1, failure:retrieval_miss=1, tool:run_command:sandbox_blocked=1, tool:read_file:timeout=1, tool:run_python:timeout=1`。未改任何 prompt/playbook。
-- 注意 hard2 校准轮 1（`20261227_002052`）预测为旧版未封签答案，重判会误报 9.52%；脚本检测 `metrics.json` 与重判不一致时采用 metrics aggregate、标 `grading_mismatch=true` 并省略该 run 的 per-task 样例。<!--P05-->
+- 注意 hard2 校准轮 1（`20261227_002052`）预测为旧版未封签答案，重判会误报 9.52%；脚本检测 `metrics.json` 与重判不一致时采用 metrics aggregate、标 `grading_mismatch=true` 并省略该 run 的 per-task 样例。#### T15 playbook 提案闭环（`scripts/playbook_propose.py`）
+
+- 新脚本读 failure_miner 输出 + `skills/*/playbook.md`，生成提案包 `docs/experiments/proposals/01_sandbox_tool_guard.md` 与对应 playbook 草案 `01_sandbox_tool_guard_playbook.md`；单测 `tests/test_playbook_propose.py`。硬规则：只动 `skills/*/playbook.md` 与 `skill.json` 同步字段、必须过 `scripts/skill_lint.py`、不得出现具体实体名/答案/题号、不得按单题写条款。
+- 提案依据：`diagnostics/failure_miner_20261227_103337.json`（sandbox_blocked=2，tool failures=8；target `programming_solver`，在 `## steps` 追加 1 条沙箱/tool 失败处理通用步骤、`## anti_patterns` 追加 1 条反模式）。
+- 验证链与结果：
+  - ① `skill_lint.py`：11 playbooks, 0 errors（提案前后及回滚后）。
+  - ② 回放 `evals/run_eval.py`：提案前 11/11、提案后 11/11、回滚后 11/11。
+  - ③ 官方 API 慢速单并发 A/B（先探活 1 题）：
+
+| 阶段 | heldout run | heldout 成功率 | heldout cited/coverage | OOD run | OOD 成功率 | OOD cited/coverage |
+|---|---|---:|---:|---|---:|---:|
+| 提案前（before） | `heldout_runs/20261227_111801` | **118/120 = 98.33%** | 90.0% / 80.33% | `ood_runs/20261227_112713` | **36/36 = 100%** | 88.89% / 80.79% |
+| 提案后（after） | `heldout_runs/20261227_113155` | **117/120 = 97.50%** | 85.83% / 76.95% | `ood_runs/20261227_114127` | **36/36 = 100%** | 88.89% / 80.56% |
+| 差异 | — | **−0.83pt**（超过 ≤0.5pt 阈值） | — | — | 0 | — |
+
+- 结论：**reject**。heldout 成功率下降 0.83pt 超过 0.5pt 回滚门槛（after 失败 `gate_false_reject=2`、`retrieval_miss=1`），已按验证链回滚 `skills/programming_solver/{playbook.md,skill.json}`；提案与草案留档，记录表见 `docs/experiments/README.md`。不挑 rerun 结果粉饰，单次 A/B 波动如实注明。

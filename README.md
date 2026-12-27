@@ -34,9 +34,9 @@ python agent.py --baseurl <url> --key <token> prompt "<task>"
 - `agent.py`：薄入口（CLI → `run_agent` → `<hb_result>`）；`agent_contract.py`、`agent_memory.py`：兼容 shim。
 - `dsh/` 核心包：`dsh/config.py`、`dsh/loop.py`、`dsh/model.py`、`dsh/decision.py`、`dsh/answer.py`、`dsh/memory.py`、`dsh/fetching.py`、`dsh/workspace.py`、`dsh/sandbox.py`、`dsh/tools.py`、`dsh/browser.py`（Phase 4 headless 浏览器工具）、`dsh/providers.py`、`dsh/skills.py`、`dsh/net.py`、`dsh/textutil.py`、`dsh/trace.py`、`dsh/prompts.py`、`dsh/plan_verify.py`（Phase 1 规划/校验/采样/路由纯逻辑）、`dsh/agent_contract.py`。
 - `skills/`：playbook + 2 个 provider；示例：`skills/searxng_search/skill.json`、`skills/searxng_search/provider.py`、`skills/crypto_cipher/skill.json`、`skills/attachment_clues/ocr.py`、`skills/attachment_clues/chart.py`（含 y 轴刻度校准与数值抽取）、`skills/attachment_clues/doc_tables.py`（PDF/CSV/XLSX 表格抽取与跨文件汇总）。大资产（`skills/attachment_clues/rec.onnx` 等）通过 release 资产分发，不入 git 跟踪，见下文“大资产”。
-- `tests/`：`test_agent_core.py`、`test_invariants.py`、`test_sandbox_paths.py`、`test_structured_finalizer.py`、`test_contract_model.py`、`test_report_metrics.py`、`test_skill_lint.py`、`test_run_heldout.py`、`test_verify_live_web.py`、`test_aggregate_runs.py`、`test_contract_audit.py`、`test_phase1_plan_verify.py`、`test_label_distribution.py`、`test_phase2_fixes.py`、`test_verifier_probe.py`、`test_phase3_evidence_store.py`、`test_phase3_citations.py`、`test_phase4_citations_verify.py`、`test_phase4_tools.py`、`fixtures/minimal_loop_trace.json`。
+- `tests/`：`test_agent_core.py`、`test_invariants.py`、`test_sandbox_paths.py`、`test_structured_finalizer.py`、`test_contract_model.py`、`test_report_metrics.py`、`test_skill_lint.py`、`test_run_heldout.py`、`test_verify_live_web.py`、`test_aggregate_runs.py`、`test_contract_audit.py`、`test_phase1_plan_verify.py`、`test_label_distribution.py`、`test_phase2_fixes.py`、`test_verifier_probe.py`、`test_phase3_evidence_store.py`、`test_phase3_citations.py`、`test_phase4_citations_verify.py`、`test_phase4_tools.py`、`test_answer_audit.py`、`test_phase5_citations_recall.py`、`test_failure_miner.py`、`test_playbook_propose.py`、`fixtures/minimal_loop_trace.json`。
 - `evals/`：`run_eval.py` 离线回放回归套件（3 个手写 smoke case + 8 个脱敏真实 trace 冻结回放 case）、`run_heldout.py` 真实模型 held-out/OOD/hard runner（支持 `--repeat N` 稳定性复跑）、`replay_model.py` 本地 OpenAI 兼容回放服务、`heldout/` 冻结 held-out 集、`ood/` 分布外鲁棒集、`hard/` hard-v1 难度卷（42 题，6 类 × 7）、`hard2/` hard-v2 冻结难度卷（42 题、12 hard / 30 medium，见 `evals/hard2/README.md`）、`diagnostics/` Verifier 离线 probe 报告、`live_web/` 真联网检索草案（draft，未冻结、不跑不计分，含人工核验清单）；详见 `evals/README.md`。
-- `scripts/`：`check.ps1` 一键检查、`skill_lint.py` playbook 五段与黑名单校验、`fetch_assets.py` 大资产校验/拉取、`report_metrics.py` 主指标/契约调用统计/失败分类/Phase 1 信号/difficulty×category 双维度与冻结 manifest 校验（支持 `--verify-manifest <dir>`）、`verify_live_web.py` live_web 草案结构与来源可达性核验清单生成（`detail` 记录 HTTP 状态/最终 URL/错误类型，非 2xx 标 ⚠️）、`aggregate_runs.py` 多 run 均值/标准差聚合（含双维度与 `--answers` 不稳定题清单）、`label_distribution.py` score_task label 分布统计、`contract_audit.py` fallback 契约信号只读审计。
+- `scripts/`：`check.ps1` 一键检查、`skill_lint.py` playbook 五段与黑名单校验、`fetch_assets.py` 大资产校验/拉取、`report_metrics.py` 主指标/契约调用统计/失败分类/Phase 1 信号/difficulty×category 双维度与冻结 manifest 校验（支持 `--verify-manifest <dir>`）、`verify_live_web.py` live_web 草案结构与来源可达性核验清单生成（`detail` 记录 HTTP 状态/最终 URL/错误类型，非 2xx 标 ⚠️）、`aggregate_runs.py` 多 run 均值/标准差聚合（含双维度与 `--answers` 不稳定题清单）、`label_distribution.py` score_task label 分布统计、`contract_audit.py` fallback 契约信号只读审计、`answer_audit.py` 答案可复算审计（数值算式复算/文本矛盾检测，输出 diagnostics md+json）、`failure_miner.py` 多 run 失败聚合与脱敏样例、`playbook_propose.py` 基于失败挖掘的 playbook 提案生成与校验（`--apply` 仅改 playbook 与同步字段）；提案记录在 `docs/experiments/`。
 - 入口：`dsh_agent.cmd`（调用 `agent.py`）与 `dsh_agent.exe`（由 `tools/launcher.cs` 编译的启动器，release 资产）。
 - `tools/launcher.cs`、`tools/crypto_cli.cpp`、`README.md`、`CHANGELOG.md`。
 
@@ -81,6 +81,7 @@ python agent.py --baseurl <url> --key <token> prompt "<task>"
 | `HB_REFLECTION` / `HB_REFLECTION_MAX_ATTEMPTS` | Phase 1 Reflection 修订重试（默认开启，最多 2 次；`0` 保留旧单次 gate retry） |
 | `HB_EVIDENCE_STORE` | Phase 3 Evidence Store：默认开，`0` 回退旧 digest/旧编号行为 |
 | `HB_CITATIONS` | T10 引用作答与自动证据映射：默认开，`0` 关闭（`cited_evidence_rate` 回退为仅结构化输出引用） |
+| `HB_CITE_RECALL` | P0-3 引用召回放宽：默认开（关键 token ≥60% 且 ≥2 个，或数值/URL/保守数值聚合命中即引用）；`0` 回退旧的“全部 token 独立出现”严格匹配 |
 | `HB_BROWSER` | Phase 4 `browser` 工具开关：默认开，`0` 返回 `ERROR: browser unavailable: browser tool disabled by HB_BROWSER=0` |
 | `HB_BROWSER_EXECUTABLE` | 可选，指定 Chromium/Chrome 可执行文件（否则自动探测本地 ms-playwright/系统 Chrome） |
 | `HB_APPLY_PATCH` | Phase 4 `apply_patch` 工具开关：默认开，`0` 返回 `ERROR: apply_patch disabled by HB_APPLY_PATCH=0` |
@@ -98,7 +99,7 @@ python agent.py --baseurl <url> --key <token> prompt "<task>"
 python -m unittest discover -s tests
 ```
 
-当前测试数：以 `python -m unittest discover -s tests` 实跑输出为准，当前为 **269**（`tests/test_agent_core.py` + `tests/test_invariants.py` + `tests/test_sandbox_paths.py` + `tests/test_structured_finalizer.py` + `tests/test_contract_model.py` + `tests/test_report_metrics.py` + `tests/test_skill_lint.py` + `tests/test_run_heldout.py` + `tests/test_verify_live_web.py` + `tests/test_aggregate_runs.py` + `tests/test_contract_audit.py` + `tests/test_phase1_plan_verify.py` + `tests/test_label_distribution.py` + `tests/test_phase2_fixes.py` + `tests/test_verifier_probe.py` + `tests/test_phase3_evidence_store.py` + `tests/test_phase3_citations.py` + `tests/test_phase4_citations_verify.py` + `tests/test_phase4_tools.py`）。
+当前测试数：以 `python -m unittest discover -s tests` 实跑输出为准，当前为 **287**（`tests/test_agent_core.py` + `tests/test_invariants.py` + `tests/test_sandbox_paths.py` + `tests/test_structured_finalizer.py` + `tests/test_contract_model.py` + `tests/test_report_metrics.py` + `tests/test_skill_lint.py` + `tests/test_run_heldout.py` + `tests/test_verify_live_web.py` + `tests/test_aggregate_runs.py` + `tests/test_contract_audit.py` + `tests/test_phase1_plan_verify.py` + `tests/test_label_distribution.py` + `tests/test_phase2_fixes.py` + `tests/test_verifier_probe.py` + `tests/test_phase3_evidence_store.py` + `tests/test_phase3_citations.py` + `tests/test_phase4_citations_verify.py` + `tests/test_phase4_tools.py` + `tests/test_answer_audit.py` + `tests/test_phase5_citations_recall.py` + `tests/test_failure_miner.py` + `tests/test_playbook_propose.py`）。
 
 一键检查（py_compile + unittest + skill_lint + 提示词/术语门禁 + ruff）：
 
@@ -320,6 +321,26 @@ hard-v1 冻结卷（42 题）上按 `HB_SAMPLES=1 HB_MODEL_ROUTING=0` 实跑四�
   - heldout `evals/heldout_runs/20261227_095816`：**118/120 = 98.33%**，平均轮次 3.575，总 Token 1,352,437（平均 11,270.3），平均耗时 4.554s；引用 cited 87 / uncited 33，`cited_evidence_rate = 72.5%`，`avg_evidence_coverage = 68.13%`；失败 2 题（`gate_false_reject` 1、`wrong_answer` 1），无 timeout / model_unavailable；与上一轮 T10 `20261226_235506`（118/120、cited 75.0%、coverage 70.83%）成功率持平，引用率在容差内，**不回归**。
   - OOD `evals/ood_runs/20261227_095438`：**36/36 = 100%**，平均轮次 3.667，总 Token 420,871（平均 11,690.9），平均耗时 5.019s；引用 cited 28 / uncited 8，`cited_evidence_rate = 77.78%`，`avg_evidence_coverage = 70.0%`；与上一轮 OOD `20261226_235706`（36/36、cited 75.0%、coverage 70.14%）成功率持平，引用率略升，**不回归**。
   - 本轮另有本地网关 qwenwork 串行 heldout `evals/heldout_runs/20261227_091253`（116/120 = 96.67%，cited 91 / uncited 29 = 75.83%，coverage 69.93%），其中 k01/k02/w10 出现 140–165s 上游长等待（k02 为 `model_unavailable`）、w15 为算错；随后 OOD 尝试遇 qwenwork HTTP 402 与 `routing_cooldown`（`ood_runs/20261227_093244`、`20261227_094356` 已删除，不充作结果），Raccoon 两账号仍返回 `429 200109`，故以官方 API 全量作为 P0-D 最终回归口径。P0-D 默认路径未改行为，新工具开关默认不降低既有成绩。
+
+### Phase 4 收尾与 Phase 5 学习闭环（2026-12-27）
+
+**P0-1 hard-v2 缩表 A/B（12 题子集，6 类×2，6 hard + 6 medium）**：子集固化为 `evals/hard2_ab/{subset.json,tasks.jsonl,answers.jsonl,README.md}`（不改冻结 `hard2/`，不含审计 suspect `h2_k04`），官方 API `deepseek-flash`、`--parallel 1`、先探活后全量；G5 因额度未跑并如实标 skipped。
+
+| 组 | run 目录 | 成功率（总 / 6 类） | avg_rounds | 平均 Token / 总 Token | 平均耗时 / wall | plan / verify / reflection | 结论 |
+|---|---|---|---:|---:|---:|---|---|
+| G1 baseline | `evals/hard2_ab_runs/20261227_101702` | **100% (12/12)**；6 类全 2/2 | 13.333 | 108,459.3 / 1,301,512 | 25.999s / 312.0s | 0 / 0 / 0 | 基线 |
+| G4 全开 | `evals/hard2_ab_runs/20261227_102421` | **91.67% (11/12)**；web 1/2，其余 2/2 | 11.667 | 103,129.1 / 1,237,549 | 32.436s / 389.5s | 12（model8/fallback4）/ 12（revise10/pass2，corrected 0）/ 1 任务 1 次 | −8.33pt、Token −4.9%、耗时 +24.8%，**本子集不值**；n=12 单题 8.33pt 无统计显著 |
+| G5 = G4+3采样 | — | skipped（余额 6.08，未以无效样本充数） | — | — | — | — | — |
+
+**P0-2 答案可复算审计**：新增 `scripts/answer_audit.py`（数值算式复算含 tolerance、文本末态/反转矛盾检测、`unverifiable` 列人工）+ `tests/test_answer_audit.py` 6 条。报告 `evals/diagnostics/answer_audit_hard_v1_20261227_102043.{md,json}`：ok 35 / suspect 2（`h_t05` 数值 3.58 vs 冻结依据 14.25、`h_k04` 反转末态矛盾）/ unverifiable 5；`answer_audit_hard_v2_20261227_102043.{md,json}`：ok 41 / suspect 1（`h2_k04` 反转末态矛盾）/ unverifiable 0（≤2，无需 hard-v3）。hard-v1 已知问题记录 `evals/diagnostics/hard_v1_known_issues.md`（只诊断，不改冻结卷）。
+
+**P0-3 线上预算剖面 + 引用召回放宽**：
+- 线上剖面（G4 默认 + `HB_MAX_ROUNDS=9 HB_MAX_WEB_ROUNDS=9 HB_SOFT_DEADLINE=75 HB_HARD_DEADLINE=100`，模拟线上 17s/轮×9≈153s；run `evals/hard2_ab_runs/20261227_103153`，报告 `evals/diagnostics/online_profile_hard2_ab_20261227.md`）：**10/12 = 83.33%**（宽预算 G4 91.67% → −8.34pt；2 题 model_refusal；Token −12.8%；平均轮次 10.583；平均耗时 32.492s；health clean；cited 100% / coverage 31.97%）。**hard-v2 子集线上紧预算水位约 83.3%**，难度含不可转移算力约束；本地/官方 API 耗时不可外推线上。
+- 引用召回（`HB_CITE_RECALL`，默认开；`0` 精确回退旧严格匹配）：关键 token ≥60% 且 ≥2，或数值/URL 命中即 cite，并加通用保守聚合匹配（求和/去极值均值/重复 token/文件数/行数/JSON true 汇总/重复 key/Markdown 表体/百分比总额/数值乘积/阈值计数等），不按题特判。单测 `tests/test_phase5_citations_recall.py` 10 条。官方 API 慢速新目录：heldout `evals/heldout_runs/20261227_111801` **118/120 = 98.33%**（不回归），cited **108/120 = 90.0%**，coverage **80.33%**；OOD `evals/ood_runs/20261227_112713` **36/36 = 100%**（不回归），cited **32/36 = 88.89%**，coverage **80.79%**；均达 ≥85% 目标。
+
+**T14 失败挖掘**：新增 `scripts/failure_miner.py` + `tests/test_failure_miner.py`，报告 `evals/diagnostics/failure_miner_20261227_103337.{md,json}`（5 个 run：tasks 282 / passed 267 / failed 15；failure `retrieval_miss=1, gate_false_reject=2, wrong_answer=11, model_refusal=1`；top features `failure:wrong_answer=7, tool:run_command:parse_or_execution_error=4, refusal=3, stage:gate=2, mode:sandbox_blocked=2` 等）；对 metrics 与重判不一致的旧版校准 run 采用 metrics aggregate 并标 `grading_mismatch=true`，未改任何 prompt/playbook。
+
+**T15 playbook 提案闭环**：新增 `scripts/playbook_propose.py` + `tests/test_playbook_propose.py`，从 failure_miner 报告与 `skills/*/playbook.md` 生成 `docs/experiments/proposals/01_sandbox_tool_guard.md` 及草案；规则仅允许改 `skills/*/playbook.md` 与同步字段、过 `skill_lint`、不含实体名/答案/题号。验证链：`skill_lint` 11 playbooks 0 errors；回放 `evals/run_eval.py` 11/11；heldout A/B 提案前 `evals/heldout_runs/20261227_111801` 118/120 = 98.33% → 提案后 `evals/heldout_runs/20261227_113155` 117/120 = 97.50%（−0.83pt > 0.5pt 回滚门槛）；OOD A/B 提案前 `evals/ood_runs/20261227_112713` 36/36 → 提案后 `evals/ood_runs/20261227_114127` 36/36（持平）。**结论 reject 并已回滚 `skills/programming_solver/{playbook.md,skill.json}`**；提案留档、失败闭环记录见 `docs/experiments/README.md`。
 
 ## Known limitations
 
