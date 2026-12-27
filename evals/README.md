@@ -535,3 +535,16 @@ python run_real_eval.py --tasks evals/hard/tasks.jsonl --answers evals/hard/answ
 | 差异 | — | **−0.83pt**（超过 ≤0.5pt 阈值） | — | — | 0 | — |
 
 - 结论：**reject**。heldout 成功率下降 0.83pt 超过 0.5pt 回滚门槛（after 失败 `gate_false_reject=2`、`retrieval_miss=1`），已按验证链回滚 `skills/programming_solver/{playbook.md,skill.json}`；提案与草案留档，记录表见 `docs/experiments/README.md`。不挑 rerun 结果粉饰，单次 A/B 波动如实注明。
+#### P0-A Verifier v6 校准（2026-12-27）
+
+- **审计**：`scripts/verifier_revise_audit.py` 对旧 G4 run `hard2_ab_runs/20261227_102421` 逐题对照冻结 answers，产出 `diagnostics/verifier_revise_audit_20261227_115752.{md,json}`：12 题中 final correct 11/12，verify revise 10（**false_harm 9**：h2_t01/h2_t03/h2_c01/h2_c03/h2_r01/h2_r03/h2_k03/h2_f01/h2_f03）、pass 2（h2_k01/h2_w03）、corrected_used 0；唯一真错 h2_w01 verify 前为拒答 `无法确定`（candidate_source=inferred_from_verify_issue_refusal），reflection 后改为错答 `S2:GO4PK:4`。
+- **Verifier v6 规则**（`HB_VERIFY_REVISE_GUARD` 默认开，`0` 回退旧 fail-closed）：revise 仅当 corrected 通过 validate_answer 并应用，或 issues 给出证据/任务引用的直接矛盾；证据不足/截断/tool failure/cannot confirm 降级 pass+warning；无 corrected 的 revise 保留候选且不触发 reflection（记 `revise_without_corrected`、`reflection_skipped`）。相关单测 3 条，全量 290 tests OK，PS5.1 `check.ps1` 全绿。
+- **Probe**（`diagnostics/verifier_probe_v6_20261227.md`，官方 API `deepseek-flash`，`--max-tokens 4096 --gt-suspect-ids h_t05`）：caught 3/4，h_w05 revise(corrected_used, `172→156`)、h_k04 revise（证据行与候选矛盾）、h_k07 revise（单空格格式）；h_t05 pass 且标 GT 疑云，missed_penalized 0。
+- **校准后 G4**（新目录 `hard2_ab_runs/20261227_120222`，先 `--only h2_k03` 探活 run `20261227_120155` 1/1，官方 API `--parallel 1`）：
+
+| 版本 | run | 成功率（6 类） | avg_rounds | avg_tokens / total_tokens | avg_elapsed / wall | verify 分布 | corrected_used |
+|---|---|---|---:|---:|---:|---|---:|
+| v5 校准前 | `20261227_102421` | 11/12 = 91.67%（web 1/2，其余 2/2） | 11.667 | 103,129.1 / 1,237,549 | 32.436s / 389.5s | revise 10 / pass 2 | 0 |
+| v6 校准后 | `20261227_120222` | **10/12 = 83.33%**（file 1/2、web 1/2，其余 2/2；hard 6/6、medium 4/6） | 12.833 | 115,424.6 / 1,385,095 | 31.214s / 374.8s | pass 12 / revise 0（2 warnings） | 0 |
+
+- 结论：v6 消除 9 个误伤（revise 10→0）、avg_elapsed −3.8%，但成功率 −1 题未达 ≥11/12 目标；失败 h2_w03、h2_f03 均为模型拒答 `无法确定`（verify 证据不足降级 pass+warning；旧轮 h2_f03 是正确候选被误 revise 保留）。n=12 单题=8.33pt，波动不可归因于 verifier；不对拒答做碰运气 reflection。官方 API 耗时不可外推线上。

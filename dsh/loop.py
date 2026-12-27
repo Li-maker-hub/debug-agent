@@ -73,6 +73,7 @@ from .prompts import (
 from .plan_verify import (
     aggregate_model_usage,
     apply_plan_numeric_guardrail,
+    apply_verify_guard,
     build_revision_plan,
     format_plan_block,
     majority_choice,
@@ -84,6 +85,7 @@ from .plan_verify import (
     plan_enabled,
     reflection_enabled,
     resolve_sample_count,
+    verifier_revise_guard_enabled,
     verify_trigger_reason,
 )
 from .sandbox import run_with_hard_timeout
@@ -771,8 +773,10 @@ class AgentLoop:
             st.trace.add("verify", **report)
             return report
         report["verdict"] = parsed["verdict"]
+        report["raw_verdict"] = parsed["verdict"]
         report["issues"] = list(parsed.get("issues") or [])
         corrected = parsed.get("corrected")
+        corrected_used = False
         if parsed["verdict"] == "revise" and corrected:
             check = validate_answer(
                 corrected,
@@ -785,6 +789,7 @@ class AgentLoop:
             )
             if check.get("ok"):
                 corrected_text = corrected.strip()
+                corrected_used = True
                 report["corrected_used"] = True
                 report["corrected_answer"] = corrected_text
                 if apply_to_state:
@@ -794,6 +799,21 @@ class AgentLoop:
             else:
                 report["corrected_rejected"] = list(check.get("reasons") or [])
                 log(f"verify corrected answer rejected: {report['corrected_rejected']}")
+        guard = apply_verify_guard(
+            parsed["verdict"],
+            report["issues"],
+            corrected_used,
+        )
+        report["verdict"] = guard["verdict"]
+        report["issues"] = guard["issues"]
+        if guard.get("warnings"):
+            report["warnings"] = guard["warnings"]
+        if guard.get("downgraded"):
+            report["verifier_downgraded"] = True
+            log("verify revise downgraded to pass: insufficient evidence/no direct contradiction")
+        elif parsed["verdict"] == "revise" and not corrected_used:
+            report["reflection_skipped"] = True
+            log("verify revise without corrected answer: candidate kept; reflection skipped")
         st.verify_report = report
         st.trace.add("verify", **report)
         return report
@@ -1883,12 +1903,21 @@ class AgentLoop:
             }
             return
         self._verify_candidate(st.answer, trigger)
+        report = st.verify_report or {}
         if (
-            st.verify_report.get("verdict") == "revise"
-            and not st.verify_report.get("corrected_used")
-            and reflection_enabled()
+            report.get("verdict") == "revise"
+            and not report.get("corrected_used")
         ):
-            self._reflection_after_verify()
+            if reflection_enabled() and not verifier_revise_guard_enabled():
+                self._reflection_after_verify()
+            else:
+                warnings = list(report.get("warnings") or [])
+                note = "revise_without_corrected: candidate kept; reflection skipped"
+                if note not in warnings:
+                    warnings.append(note)
+                report["warnings"] = warnings
+                report["reflection_skipped"] = True
+                st.verify_report = report
 
     def _reflection_after_verify(self) -> None:
         """T5: when verifier asks for revision without a safe correction, re-answer."""

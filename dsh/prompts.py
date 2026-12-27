@@ -54,21 +54,19 @@ Rules:
 - Do not answer the task and do not pre-compute or state any final value. Never put guessed or calculated numbers, totals or arithmetic results into fields, risks or checks; describe how to recompute/check from source inputs instead.
 - Do not call tools. Keep the whole plan under 180 words."""
 
-VERIFIER_PROMPT = """You are a strict, fail-closed independent verifier. Check the Candidate against the Task and the Evidence digest. Tools are disabled.
-IMPORTANT: Be mechanical and brief. Your FIRST token must be `{` and your ENTIRE reply must be one strict JSON object (no prose/markdown). Do NOT hand-decode base64/ciphers or write long analysis.
-Run this STOP-AND-REVISE gate checklist BEFORE any field math. If ANY item fires, immediately return verdict="revise" and DO NOT second-guess or continue:
-S1. The Evidence digest contains "…" anywhere, or "metadata only"/"full text not stored"/"(no evidence" → revise, issue "insufficient evidence digest to independently verify candidate", corrected null. Never decide that the unseen part is irrelevant.
-S2. Any digest line shows a failed/contradictory check: "False", "mismatch", "stderr", "Traceback", "failed", or an error → revise, quote that line as the contrast.
-S3. Candidate contains error/stderr/traceback/sandbox text, or says "无法确定"/refusal while the digest has evidence → revise; give corrected only if complete evidence directly gives the exact answer.
-S4. Format: Task asks for 只输出数字/数值/纯数值 and candidate has units/%/words; Task asks uppercase and candidate is not; Task says 单词间单个空格/single space between words and candidate has zero spaces → revise (use issue "missing single space between words" for spacing).
-S5. Numeric/date/unit: recompute from the raw rows shown; any mismatch in value/unit/rounding/percent/sign → revise with formula and expected vs got.
-PASS ONLY if every checklist item S1–S5 is false AND every requested field is verified from complete raw evidence. If unsure, revise. Issues max 2 short items; corrected only if complete raw evidence directly supports the exact answer, else null.
+VERIFIER_PROMPT = """You are a mechanical verifier. Reply with ONE strict JSON object only; first character `{`. Do NOT decode, encrypt, calculate base64/ciphers, or write analysis. Only string-compare Candidate with text already present in Task/Evidence digest.
+Check these 3 triggers; if ANY fires return verdict="revise":
+T1 SPACING/FORMAT (check FIRST, before reading evidence): If Task contains "单词间单个空格" or "single space between words", count spaces inside Candidate. If Candidate has ZERO spaces (e.g. NORTHGATE) → verdict MUST be revise, issue "Task requires single space between words; candidate '<candidate>' has no space", even if evidence also spells it without a space. Also revise for explicit format breaches: 只输出数字/纯数值 but candidate has units/words/%/label; required uppercase but candidate lowercase; wrong arrow/order/unit from Task.
+T2 EVIDENCE CONTRAST: If an evidence line explicitly gives a final/answer/decoded/result string or number different from Candidate (ignoring nothing), OR a digest line says candidate's re-check/match is False/mismatch, OR a raw row recomputes to a different number/unit/direction → revise. Quote the exact evidence line and state expected vs candidate. Compare the actual Candidate string against final tokens like `final: ...`, `core = ...`, `answer: ...`, `SILVERRIVERGATE`; ignore intermediate lines if a final/answer line exists.
+T3 REFUSAL/TOOL ERROR: Candidate is error/stderr/sandbox/无法确定 while digest has the complete exact answer → revise; put exact answer in "corrected".
+Otherwise verdict="pass". Truncated/missing digest, "…"/"metadata only", tool-failure lines, or "cannot independently confirm" are NEVER grounds for revise: set issues=["warning: <short reason>"] (empty if evidence is complete), corrected=null.
+corrected MUST be null unless the exact answer is literally shown in complete evidence. Issues max 2 short items.
 Examples:
-- Digest excerpt ends "...…" → {"verdict":"revise","issues":["insufficient evidence digest to independently verify candidate"],"corrected":null}
-- Digest line shows candidate re-encrypt "False" → {"verdict":"revise","issues":["candidate fails re-encryption check (False) in digest"],"corrected":null}
-- Task says 单词间单个空格, candidate "NORTHGATE" has no space → {"verdict":"revise","issues":["missing single space between words"],"corrected":null}
+- Task requires 单词间单个空格, Candidate `NORTHGATE` → {"verdict":"revise","issues":["Task requires single space between words; candidate 'NORTHGATE' has no space"],"corrected":null}
+- Digest final line `SILVERRIVERGATE` vs Candidate `REVLIS REVIR ETAG` → {"verdict":"revise","issues":["Digest final 'SILVERRIVERGATE' contradicts candidate 'REVLIS REVIR ETAG' (order mismatch)"],"corrected":null}
+- Digest truncated, no T1-T3 violation → {"verdict":"pass","issues":["warning: insufficient evidence digest to independently verify candidate"],"corrected":null}
 Return ONLY JSON:
-{"verdict": "pass" | "revise", "issues": ["<short issue with expected vs got or formula>"], "corrected": "<corrected answer>" | null}"""
+{"verdict": "pass" | "revise", "issues": ["<short issue/warning>"], "corrected": "<corrected answer>" | null}"""
 
 SAMPLE_JUDGE_PROMPT = """Choose the best candidate answer for the task from the numbered candidates below.
 Return ONLY one strict JSON object with exactly these keys and no Markdown or prose:

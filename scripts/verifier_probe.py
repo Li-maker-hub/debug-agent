@@ -20,7 +20,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from dsh.model import call_model  # noqa: E402
-from dsh.plan_verify import parse_verify_response  # noqa: E402
+from dsh.plan_verify import apply_verify_guard, parse_verify_response  # noqa: E402
 from dsh.prompts import VERIFIER_PROMPT  # noqa: E402
 
 DEFAULT_IDS = ["h_w05", "h_t05", "h_k04", "h_k07"]
@@ -172,11 +172,14 @@ def parse_probe_result(raw: str) -> Dict[str, Any]:
             "corrected_used": False,
         }
     corrected = parsed.get("corrected")
+    initial_used = bool(parsed["verdict"] == "revise" and corrected)
+    guard = apply_verify_guard(parsed["verdict"], parsed.get("issues") or [], initial_used)
     return {
-        "verdict": parsed["verdict"],
-        "issues": list(parsed.get("issues") or []),
-        "corrected": corrected,
-        "corrected_used": bool(parsed["verdict"] == "revise" and corrected),
+        "verdict": guard["verdict"],
+        "issues": guard["issues"],
+        "warnings": guard["warnings"],
+        "corrected": corrected if guard["verdict"] == "revise" and initial_used else None,
+        "corrected_used": bool(initial_used and guard["verdict"] == "revise"),
     }
 
 
@@ -237,9 +240,11 @@ def probe_one(
     return result
 
 
-def judge_probe(results: List[Dict[str, Any]]) -> Dict[str, Any]:
+def judge_probe(results: List[Dict[str, Any]], gt_suspect_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+    suspects = set(gt_suspect_ids or [])
     caught = [r for r in results if r.get("verdict") == "revise"]
     missed = [r for r in results if r.get("verdict") == "pass"]
+    penalized_missed = [r for r in missed if r["id"] not in suspects]
     errored = [r for r in results if r.get("verdict") not in ("revise", "pass")]
     return {
         "total": len(results),
@@ -247,13 +252,16 @@ def judge_probe(results: List[Dict[str, Any]]) -> Dict[str, Any]:
         "caught_ids": [r["id"] for r in caught],
         "missed": len(missed),
         "missed_ids": [r["id"] for r in missed],
+        "gt_suspect_missed_ids": [r["id"] for r in missed if r["id"] in suspects],
+        "missed_penalized": len(penalized_missed),
         "errored_ids": [r["id"] for r in errored],
         "usable": len(caught) >= 2,
     }
 
 
 def render_markdown(results: List[Dict[str, Any]], meta: Dict[str, Any]) -> str:
-    verdict = judge_probe(results)
+    suspects = list(meta.get("gt_suspect_ids") or [])
+    verdict = judge_probe(results, suspects)
     lines = [
         f"# Verifier probe — {meta.get('timestamp')}",
         "",
@@ -261,7 +269,8 @@ def render_markdown(results: List[Dict[str, Any]], meta: Dict[str, Any]) -> str:
         f"- model: `{meta.get('model')}`",
         f"- prompt_version: `{meta.get('prompt_version', 'verifier_v1')}`",
         f"- caught (revise): **{verdict['caught']}/{verdict['total']}**; "
-        f"missed (pass on known wrong): **{verdict['missed']}**; "
+        f"missed (pass on known wrong): **{verdict['missed']}** "
+        f"(penalized excluding GT-suspect: **{verdict['missed_penalized']}**); "
         f"usable (caught>=2): **{verdict['usable']}**",
         "",
         "| 题号 | 已知错候选 | verdict | corrected_used | issues | 判定 |",
@@ -269,7 +278,10 @@ def render_markdown(results: List[Dict[str, Any]], meta: Dict[str, Any]) -> str:
     ]
     for r in results:
         v = r.get("verdict")
+        suspect = r["id"] in suspects
         mark = "✅ revise" if v == "revise" else ("漏检（pass）" if v == "pass" else f"异常（{v}）")
+        if suspect:
+            mark += " *（GT 疑云，不计漏检*）" if v == "pass" else " *（GT 疑云）"
         issues = "; ".join(str(x) for x in (r.get("issues") or []))[:160].replace("|", "\\|")
         cand = str(r.get("candidate") or "").replace("|", "\\|").replace("\n", " ")[:80]
         lines.append(
@@ -282,6 +294,8 @@ def render_markdown(results: List[Dict[str, Any]], meta: Dict[str, Any]) -> str:
         lines.append(f"- verdict: `{r.get('verdict')}`; corrected_used: `{r.get('corrected_used')}`; "
                      f"elapsed: {r.get('elapsed_s')}s; digest_chars: {r.get('digest_chars')}")
         lines.append(f"- issues: {json.dumps(r.get('issues') or [], ensure_ascii=False)}")
+        if r.get("warnings"):
+            lines.append(f"- warnings: {json.dumps(r.get('warnings') or [], ensure_ascii=False)}")
         lines.append(f"- corrected: `{r.get('corrected')}`")
         if r.get("error"):
             lines.append(f"- error: `{r['error']}`")
@@ -304,7 +318,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     parser.add_argument("--timeout", type=float, default=45.0)
     parser.add_argument("--max-tokens", type=int, default=1024)
-    parser.add_argument("--prompt-version", default="verifier_v1")
+    parser.add_argument("--prompt-version", default="verifier_v6")
+    parser.add_argument("--gt-suspect-ids", default="", help="Comma-separated IDs with suspected GT issues (annotated, not penalized as misses).")
     args = parser.parse_args(argv)
 
     run_dir = Path(args.run_dir) if args.run_dir else find_latest_run(Path(args.runs_root))
@@ -338,7 +353,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             base_url=args.base_url, key=args.key, model=args.model,
             timeout=args.timeout, max_tokens=args.max_tokens,
         ))
-    verdict = judge_probe(results)
+    gt_suspect_ids = [x.strip() for x in args.gt_suspect_ids.split(",") if x.strip()]
+    verdict = judge_probe(results, gt_suspect_ids)
     ts = time.strftime("%Y%m%d_%H%M%S")
     out_path = Path(args.out) if args.out else (
         REPO_ROOT / "evals" / "diagnostics" / f"verifier_probe_{ts}.md"
@@ -349,6 +365,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "run_dir": str(run_dir),
         "model": args.model,
         "prompt_version": args.prompt_version,
+        "gt_suspect_ids": gt_suspect_ids,
     }
     out_path.write_text(render_markdown(results, meta), encoding="utf-8")
     print(f"wrote {out_path}")

@@ -95,7 +95,11 @@ class VerifierProbeTests(unittest.TestCase):
             calls.append(kwargs)
             if len(calls) == 1:
                 return {"content": ""}
-            return {"content": json.dumps({"verdict": "revise", "issues": ["重算不符"], "corrected": None})}
+            return {"content": json.dumps({
+                "verdict": "revise",
+                "issues": ["证据原文显示应为 15，候选给出 14，数值不符"],
+                "corrected": None,
+            })}
 
         summary = {"prompt": "求值", "evidence_report": [{"id": "E1", "source": "run_python", "chars": 10}]}
         result = vp.probe_one(

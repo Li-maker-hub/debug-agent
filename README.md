@@ -99,7 +99,7 @@ python agent.py --baseurl <url> --key <token> prompt "<task>"
 python -m unittest discover -s tests
 ```
 
-当前测试数：以 `python -m unittest discover -s tests` 实跑输出为准，当前为 **287**（`tests/test_agent_core.py` + `tests/test_invariants.py` + `tests/test_sandbox_paths.py` + `tests/test_structured_finalizer.py` + `tests/test_contract_model.py` + `tests/test_report_metrics.py` + `tests/test_skill_lint.py` + `tests/test_run_heldout.py` + `tests/test_verify_live_web.py` + `tests/test_aggregate_runs.py` + `tests/test_contract_audit.py` + `tests/test_phase1_plan_verify.py` + `tests/test_label_distribution.py` + `tests/test_phase2_fixes.py` + `tests/test_verifier_probe.py` + `tests/test_phase3_evidence_store.py` + `tests/test_phase3_citations.py` + `tests/test_phase4_citations_verify.py` + `tests/test_phase4_tools.py` + `tests/test_answer_audit.py` + `tests/test_phase5_citations_recall.py` + `tests/test_failure_miner.py` + `tests/test_playbook_propose.py`）。
+当前测试数：以 `python -m unittest discover -s tests` 实跑输出为准，当前为 **290**（`tests/test_agent_core.py` + `tests/test_invariants.py` + `tests/test_sandbox_paths.py` + `tests/test_structured_finalizer.py` + `tests/test_contract_model.py` + `tests/test_report_metrics.py` + `tests/test_skill_lint.py` + `tests/test_run_heldout.py` + `tests/test_verify_live_web.py` + `tests/test_aggregate_runs.py` + `tests/test_contract_audit.py` + `tests/test_phase1_plan_verify.py` + `tests/test_label_distribution.py` + `tests/test_phase2_fixes.py` + `tests/test_verifier_probe.py` + `tests/test_phase3_evidence_store.py` + `tests/test_phase3_citations.py` + `tests/test_phase4_citations_verify.py` + `tests/test_phase4_tools.py` + `tests/test_answer_audit.py` + `tests/test_phase5_citations_recall.py` + `tests/test_failure_miner.py` + `tests/test_playbook_propose.py`）。
 
 一键检查（py_compile + unittest + skill_lint + 提示词/术语门禁 + ruff）：
 
@@ -341,6 +341,20 @@ hard-v1 冻结卷（42 题）上按 `HB_SAMPLES=1 HB_MODEL_ROUTING=0` 实跑四�
 **T14 失败挖掘**：新增 `scripts/failure_miner.py` + `tests/test_failure_miner.py`，报告 `evals/diagnostics/failure_miner_20261227_103337.{md,json}`（5 个 run：tasks 282 / passed 267 / failed 15；failure `retrieval_miss=1, gate_false_reject=2, wrong_answer=11, model_refusal=1`；top features `failure:wrong_answer=7, tool:run_command:parse_or_execution_error=4, refusal=3, stage:gate=2, mode:sandbox_blocked=2` 等）；对 metrics 与重判不一致的旧版校准 run 采用 metrics aggregate 并标 `grading_mismatch=true`，未改任何 prompt/playbook。
 
 **T15 playbook 提案闭环**：新增 `scripts/playbook_propose.py` + `tests/test_playbook_propose.py`，从 failure_miner 报告与 `skills/*/playbook.md` 生成 `docs/experiments/proposals/01_sandbox_tool_guard.md` 及草案；规则仅允许改 `skills/*/playbook.md` 与同步字段、过 `skill_lint`、不含实体名/答案/题号。验证链：`skill_lint` 11 playbooks 0 errors；回放 `evals/run_eval.py` 11/11；heldout A/B 提案前 `evals/heldout_runs/20261227_111801` 118/120 = 98.33% → 提案后 `evals/heldout_runs/20261227_113155` 117/120 = 97.50%（−0.83pt > 0.5pt 回滚门槛）；OOD A/B 提案前 `evals/ood_runs/20261227_112713` 36/36 → 提案后 `evals/ood_runs/20261227_114127` 36/36（持平）。**结论 reject 并已回滚 `skills/programming_solver/{playbook.md,skill.json}`**；提案留档、失败闭环记录见 `docs/experiments/README.md`。
+
+### Phase 5 校准：Verifier v6（P0-A，2026-12-27）
+
+- **逐题审计（旧 G4 run `evals/hard2_ab_runs/20261227_102421`）**：新增 `scripts/verifier_revise_audit.py`，产出 `evals/diagnostics/verifier_revise_audit_20261227_115752.{md,json}`。12 题 verify 触发 12，**revise 10 / pass 2，corrected_used 0**；10 个 revise 中 **9 个是误伤**（h2_t01/h2_t03/h2_c01/h2_c03/h2_r01/h2_r03/h2_k03/h2_f01/h2_f03 verify 时候选正确却被改成错答），仅 h2_w01 verify 前是拒答 `无法确定` 真错，但 reflection 后仍改成错答 `S2:GO4PK:4`；最终 11/12，false_harm=9。
+- **Verifier v6 判定规则**（`dsh/plan_verify.py`、`dsh/prompts.py`、`dsh/loop.py`，开关 `HB_VERIFY_REVISE_GUARD` 默认开，`0` 回退旧 fail-closed）：revise 只在满足其一才生效——(a) corrected 经 `validate_answer` 通过并应用；(b) issues 明确指出证据原文/任务格式与候选的直接矛盾（引证据句、数值 expected-got、显式失败复算、题面格式如单词间单个空格）。"insufficient evidence digest / cannot independently confirm / truncated / tool failure only"等证据不足类**降级为 pass + warning**；无 corrected 的 revise 保留候选并记 `revise_without_corrected` warning，不再触发 reflection。`tests/test_phase1_plan_verify.py`/`tests/test_verifier_probe.py` 补/改 3 条（无 corrected 不触发 reflection、证据不足降级 pass+warning、真矛盾仍 revise），全量 **290 tests OK**。
+- **verifier_probe 4 题（官方 API `deepseek-flash`，`--gt-suspect-ids h_t05`）**：报告 `evals/diagnostics/verifier_probe_v6_20261227.md`，**caught 3/4**：h_w05 revise（corrected_used，`172→156`）、h_k04 revise（证据行 `final: ETAGREVIRREVLIS` 与候选 `REVLIS REVIR ETAG` 矛盾）、h_k07 revise（题面要求单词间单个空格，候选无空格）；h_t05 为 pass 并标 `*` GT 疑云，`missed_penalized=0`。
+- **G4 校准后复跑**（官方 API、`--parallel 1`、先 `--only h2_k03` 探活 1/1，再全量新目录 `evals/hard2_ab_runs/20261227_120222`）：
+
+| 版本 | run 目录 | 成功率（6 类） | avg_rounds | 平均 Token / 总 Token | 平均耗时 / wall | verify 分布 | corrected_used | 失败题 |
+|---|---|---|---:|---:|---:|---|---:|---|
+| 校准前 v5 | `20261227_102421` | 11/12 = 91.67%（web 1/2，其余 2/2） | 11.667 | 103,129.1 / 1,237,549 | 32.436s / 389.5s | revise 10 / pass 2 | 0 | h2_w01 |
+| 校准后 v6 | `20261227_120222` | **10/12 = 83.33%**（file 1/2、web 1/2，其余 2/2；hard 6/6、medium 4/6） | 12.833 | 115,424.6 / 1,385,095 | 31.214s / 374.8s | pass 12 / revise 0 | 0 | h2_w03、h2_f03（均为模型拒答 `无法确定`） |
+
+- **结论如实写**：v6 把误伤 revise 从 9 降到 **0**（revise 10→0）、avg_elapsed −3.8%、无 error/invalid（2 题按规则降级为 pass+warning），但成功率 **−1 题（11/12→10/12）未达 ≥11/12 目标**。原因不是 verifier 改错，而是模型本轮对 h2_w03、h2_f03 直接给出 `无法确定`（verify 证据不足仅降级 pass+warning，不再靠反射碰运气改答案）；旧轮 h2_f03 是候选正确被误 revise 保留了正确候选、h2_w03 由模型当轮解出。n=12 单题 = 8.33pt，波动不可归因于 verifier；v6 保留候选的策略在正确候选上为正贡献（9 题免误伤），但对拒答类不提供救援，需由 finalizer/reflection 策略单独处理。官方 API 耗时不可外推线上。
 
 ## Known limitations
 

@@ -283,6 +283,114 @@ def parse_verify_response(raw: str) -> Optional[Dict[str, Any]]:
     return {"verdict": verdict, "issues": issues[:12], "corrected": corrected_text}
 
 
+def verifier_revise_guard_enabled() -> bool:
+    """HB_VERIFY_REVISE_GUARD defaults on; =0 restores legacy fail-closed revise."""
+    return _env_bool("HB_VERIFY_REVISE_GUARD", True)
+
+
+_CANDIDATE_MARK_RE = re.compile(r"candidate|候选|答案|answer", re.I)
+_EVIDENCE_REF_RE = re.compile(
+    r"证据(?:原文|显示|表明|行|句)|原文|勘误|digest|evidence|\bE\d+\b|raw rows?|"
+    r"source (?:line|says|shows)|任务要求|题目要求|\btask\b|\bprompt\b",
+    re.I,
+)
+_CONTRAST_RE = re.compile(
+    r"contradict|conflict|divergent|mismatch|矛盾|不符|不一致|应为|应该(?:是|为)|"
+    r"expected|should be|\bgot\b|给出|写成|返回|instead of|而不是|\bvs\.?\b|"
+    r"≠|!=|wrong|错误|反了|相反|倒序|方向|顺序|reverse|no space|无空格|缺少空格|"
+    r"missing[^.;]{0,20}space|single space|单个空格",
+    re.I,
+)
+_FAILED_CANDIDATE_CHECK_RE = re.compile(
+    r"(?:candidate|候选|re-?encrypt|复算|验证|check|match)[^.;\n]{0,60}"
+    r"(?:false|mismatch|failed|失败|不一致|不符|不通过)",
+    re.I,
+)
+_TASK_FORMAT_RE = re.compile(
+    r"format|格式|space|空格|single space|单个空格|uppercase|大写|numeric|纯数字|"
+    r"only output|只输出|单位|unit|箭头|arrow|顺序|order",
+    re.I,
+)
+_QUOTED_RE = re.compile(r"['\"“”‘’][^'\"“”‘’]{1,120}['\"“”‘’]")
+_NUMERIC_CONTRAST_RE = re.compile(
+    r"(?:应为|应该(?:是|为)|expected|should be)[^.;\n]{0,40}\d"
+    r"|\d[^.;\n]{0,40}(?:候选|got|actual|实际)[^.;\n]{0,30}\d",
+    re.I,
+)
+
+
+def issue_shows_direct_contradiction(issues: Sequence[str]) -> bool:
+    """True only when issues cite an evidence/task quote and a candidate contrast.
+
+    Insufficient-evidence, truncated-digest, tool-failure-only and
+    "cannot independently confirm" complaints deliberately return False so
+    they can be downgraded to pass + warning instead of triggering revise.
+    """
+    text = " ".join(str(x) for x in (issues or []) if str(x).strip())
+    if not text.strip():
+        return False
+    has_candidate = bool(_CANDIDATE_MARK_RE.search(text))
+    if not has_candidate:
+        return False
+    has_evidence_or_task = bool(_EVIDENCE_REF_RE.search(text))
+    has_contrast = bool(_CONTRAST_RE.search(text))
+    has_task_format = bool(_TASK_FORMAT_RE.search(text))
+    has_task_word = bool(re.search(r"\btask\b|prompt|任务要求|题目要求|题目|要求", text, re.I))
+    has_failed_check = bool(_FAILED_CANDIDATE_CHECK_RE.search(text))
+    has_quote_or_number = bool(_QUOTED_RE.search(text) or _NUMERIC_CONTRAST_RE.search(text))
+    if has_failed_check and has_evidence_or_task:
+        return True
+    if has_contrast and has_evidence_or_task and has_quote_or_number:
+        return True
+    if has_task_format and has_task_word and has_contrast:
+        return True
+    return False
+
+
+def apply_verify_guard(
+    verdict: str,
+    issues: Sequence[str],
+    corrected_used: bool,
+    *,
+    enabled: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """Normalize verifier output into effective verdict/warnings.
+
+    Revise is effective only when (a) a validated corrected answer was applied,
+    or (b) issues prove a direct evidence/task contradiction. Everything else is
+    downgraded to pass with warnings. A revise without corrected never triggers
+    verify-stage reflection; callers keep the candidate and record a warning.
+    """
+    if enabled is None:
+        enabled = verifier_revise_guard_enabled()
+    issues_list = [str(x).strip() for x in (issues or []) if str(x).strip()]
+    warnings: List[str] = []
+    effective = str(verdict or "")
+    if not enabled:
+        if effective == "revise" and not corrected_used:
+            warnings.append("revise_without_corrected: candidate kept; reflection skipped")
+        return {"verdict": effective, "issues": issues_list, "warnings": warnings,
+                "downgraded": False, "reflection_allowed": False}
+    if effective == "revise":
+        if corrected_used:
+            return {"verdict": "revise", "issues": issues_list, "warnings": warnings,
+                    "downgraded": False, "reflection_allowed": False}
+        if issue_shows_direct_contradiction(issues_list):
+            warnings.append("revise_without_corrected: candidate kept; reflection skipped")
+            return {"verdict": "revise", "issues": issues_list, "warnings": warnings,
+                    "downgraded": False, "reflection_allowed": False}
+        warnings.extend(issues_list)
+        warnings.append("verifier revise downgraded to pass: insufficient evidence/no direct contradiction")
+        return {"verdict": "pass", "issues": [], "warnings": warnings,
+                "downgraded": True, "reflection_allowed": False}
+    if effective == "pass" and issues_list:
+        warnings.extend(issues_list)
+        return {"verdict": "pass", "issues": [], "warnings": warnings,
+                "downgraded": False, "reflection_allowed": False}
+    return {"verdict": effective, "issues": issues_list, "warnings": warnings,
+            "downgraded": False, "reflection_allowed": False}
+
+
 def parse_judge_choice(raw: str, count: int) -> Optional[int]:
     obj = _extract_json_object(raw)
     raw_choice: Any = None

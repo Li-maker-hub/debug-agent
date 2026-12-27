@@ -21,6 +21,7 @@ _ENV_KEYS = (
     "HB_PLAN", "HB_VERIFY", "HB_SAMPLES", "HB_MODEL_ROUTING", "HB_MODEL_SMALL",
     "HB_MODEL_LARGE", "HB_REFLECTION", "HB_REFLECTION_MAX_ATTEMPTS",
     "HB_ROUTED_HARD_TIME_BONUS", "HB_ROUTED_HARD_ROUND_BONUS",
+    "HB_VERIFY_REVISE_GUARD",
 )
 
 
@@ -263,7 +264,64 @@ class VerifierTests(Phase1Base):
                     report = loop._verify_candidate("4", "label=hard")
                 self.assertEqual(loop.state.answer, "4")
                 self.assertFalse(report["corrected_used"])
-                self.assertEqual(report["verdict"], "revise")
+                self.assertEqual(report["verdict"], "pass")
+                self.assertEqual(report["issues"], [])
+                self.assertTrue(report.get("warnings"))
+
+    def test_verifier_insufficient_evidence_downgrades_to_pass_with_warning(self):
+        with self._prepared_loop() as loop:
+            loop.state.answer = "S2:ABC:4"
+            reply = {"content": json.dumps({
+                "verdict": "revise",
+                "issues": ["insufficient evidence digest: rules.json is truncated and not shown"],
+                "corrected": None,
+            }, ensure_ascii=False), "tool_calls": []}
+            with mock.patch.object(dsh_loop, "call_model", return_value=reply) as called:
+                report = loop._verify_candidate("S2:ABC:4", "label=hard")
+            self.assertEqual(called.call_count, 1)
+            self.assertEqual(report["verdict"], "pass")
+            self.assertEqual(report["issues"], [])
+            self.assertTrue(report.get("verifier_downgraded"))
+            self.assertTrue(any("insufficient evidence" in w for w in report.get("warnings", [])))
+            self.assertEqual(loop.state.answer, "S2:ABC:4")
+
+    def test_verifier_true_contradiction_stays_revise_without_corrected(self):
+        with self._prepared_loop() as loop:
+            loop.state.answer = "4"
+            issue = "证据原文显示合计应为 5，候选给出 4，数值矛盾"
+            reply = {"content": json.dumps({
+                "verdict": "revise", "issues": [issue], "corrected": None,
+            }, ensure_ascii=False), "tool_calls": []}
+            with mock.patch.object(dsh_loop, "call_model", return_value=reply):
+                report = loop._verify_candidate("4", "label=hard")
+            self.assertEqual(report["verdict"], "revise")
+            self.assertEqual(report["issues"], [issue])
+            self.assertFalse(report["corrected_used"])
+            self.assertTrue(report.get("reflection_skipped"))
+            self.assertTrue(any("revise_without_corrected" in w for w in report.get("warnings", [])))
+            self.assertEqual(loop.state.answer, "4")
+        self.assertTrue(pv.issue_shows_direct_contradiction([issue]))
+        self.assertFalse(pv.issue_shows_direct_contradiction(["cannot independently confirm; digest truncated"]))
+
+    def test_verifier_revise_without_corrected_does_not_trigger_reflection(self):
+        with self._prepared_loop(prompt="只输出数字。候选带警告。") as loop:
+            loop.state.answer = "答案：4"
+            loop.state.final_messages = [
+                {"role": "system", "content": "finalizer"},
+                {"role": "user", "content": "answer now"},
+            ]
+            verifier = {"content": json.dumps({
+                "verdict": "revise",
+                "issues": ["证据原文显示合计应为 5，候选给出 4，数值矛盾"],
+                "corrected": None,
+            }, ensure_ascii=False), "tool_calls": []}
+            with mock.patch.object(dsh_loop, "call_model", return_value=verifier) as called:
+                loop._run_verify_phase()
+            self.assertEqual(called.call_count, 1)
+            self.assertEqual(loop.state.reflection_attempts, [])
+            self.assertEqual(loop.state.answer, "答案：4")
+            self.assertTrue(loop.state.verify_report.get("reflection_skipped"))
+            self.assertTrue(loop.state.verify_report.get("warnings"))
 
     def test_verifier_invalid_json_keeps_candidate(self):
         with self._prepared_loop() as loop:
@@ -318,7 +376,8 @@ class VerifierTests(Phase1Base):
             revised = {"content": json.dumps({
                 "answer": "5", "evidence_ids": [], "unsupported_fields": [],
             }, ensure_ascii=False), "tool_calls": []}
-            with mock.patch.object(dsh_loop, "call_model", side_effect=[verifier, revised]) as called:
+            with mock.patch.dict(os.environ, {"HB_VERIFY_REVISE_GUARD": "0"}), \
+                    mock.patch.object(dsh_loop, "call_model", side_effect=[verifier, revised]) as called:
                 loop._run_verify_phase()
             self.assertEqual(called.call_count, 2)
             self.assertIn("[REVISION PLAN", called.call_args_list[1].args[3][-1]["content"])
