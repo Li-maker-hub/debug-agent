@@ -580,3 +580,30 @@ python run_real_eval.py --tasks evals/hard/tasks.jsonl --answers evals/hard/answ
 | heldout-v2（repeat 2） | `heldout_runs/20261227_142225` | 117/120 = 97.50% | 107 / 13 | 89.17% | 80.97% | 3.5 | 10,978.7 / 1,317,442 | 3.719s / 447.75s |
 
 - **结论如实**：OOD 不回归、引用 ≥85% 达标；heldout 两次均 117/120（低于 ≥118/120 目标 1 题，−0.83pt）：失败为 `w15`（341.0 vs 328.5，基线 `121550` 亦错）、`f04`/`f05`/`r08`（read_file timeout→`无法确定` fallback_abstain、输出前缀导致 exact 不中）；rescue 均未触发（`no_evidence` 2 / `not_refusal`）。单次 1 题差已补 repeat 2 复核，不挑单次结果；未发现重构/救援导致的功能性回归，但按验收线不宣称“完全确认不回归”。P1-2 拆 `dsh/answer.py` 未做（高风险可选项）。`live_web` 仍 draft，blocked by owner 不动。官方 API 耗时不可外推线上。
+
+#### 搜索/抓取能力增强（T1–T5，2026-12-27，只补能力不建评测）
+
+- **范围**：未新增/修改任何冻结评测集（`evals/heldout/`、`evals/ood/`、`evals/hard/`、`evals/hard2/`、`evals/hard2_ab/`、`evals/live_web/` 保持只读/不动）。新增/修改的单测在 `tests/test_search_providers.py`、`tests/test_web_fetch_fallback.py`、`tests/test_query_degrade.py`；全量 `python -m unittest discover -s tests` **334 tests OK**。
+- **搜索源清单**：核心 `baidu`、`bing`（英文 RSS + 中文 HTML 列表）、`so360`（captcha 检测后空+日志）、`toutiao`、`wikipedia`；插件 provider（manifest `trusted: true`）`searxng_search`（3 公共实例轮询+失败 120s 冷却，`SEARXNG_URL` 覆盖）、`seznam_search`、`duckduckgo_search`（`html.duckduckgo.com`，`uddg` 解码）、`bing_news_rss`、`google_news_rss`、可选有 key 的 `brave_search`/`tavily_search`。`source` 字段区分来源（如 `bing`/`bing_news_rss`/`google_news_rss`/`duckduckgo`/`searxng:<engine>`）。
+- **开关**：`HB_BROWSER_FALLBACK`（默认开，`0` 关闭 `web_fetch` 403/412/451/JS 壳 browser 兜底）、`HB_SEARCH_DISABLE_PROVIDERS`（逗号禁用 provider）、`HB_PROVIDER_COOLDOWN_S`（默认 100s，范围 5–600s）、`HB_SEARCH_QUERY_DEGRADE`/`HB_QUERY_DEGRADE`（默认开，`0` 关闭空/低相关查询降级重试）、`SEARXNG_URL`、`BRAVE_API_KEY`、`TAVILY_API_KEY`。
+- **健康轮询与合并**：`_PROVIDER_STATE` 通用 health 记录 `ok/fail/empty/captcha/timeout`，连续失败≥2 或 captcha 进入冷却，冷却中的源在 primary/round2 fanout 跳过；`merge_search_results` 做 `canonical_url` 去重、多源命中标注 `sources`、保留 `source`，并按 `relevance_score + 官方/权威域加权(+1.5)` 重排。空结果/低相关时只做 1 次简化 query 重试（去引号/标点，中文≤24字/英文≤6词），不调模型、不增加轮次；仍空返回原空结果并记日志。
+- **web_fetch → browser 自动兜底**：403/412/451 或 200 短文本 JS 壳（`__NEXT_DATA__`/`ytInitialData`/`window.__INITIAL_STATE__`/`<script` 占主体）触发；`HB_BROWSER_FALLBACK` 开且 `BrowserService.is_available()` 通过才调用；单任务最多 2 次、剩余预算 <15s 跳过、URL 复用协议白名单与 `is_private_host` 校验；输出头标 `fallback=browser reason=...` 并按 `max_chars` 截断；browser 不可用/失败保留原错误提示。重复短壳不重复消耗次数。
+
+**零 token 自证探针（非评测，0 模型 token）**：一次性 `python -c` 直接调用 `dsh.providers` 各核心函数与 `skill_search` 各插件，每条源各跑 1 条中文（`国务院办公厅关于2026年部分节假日安排的通知`）+ 1 条英文（`FOMC statement October 28 2026 target range`），`timeout=6s`，并发执行；未落盘脚本、未调模型、未建 benchmark/评分脚本。本机实测（2026-12-27）：
+
+| 源 | 中文 n / 耗时 / 首条 URL | 英文 n / 耗时 / 首条 URL | 备注（无报错即 error 为空） |
+|---|---|---|---|
+| baidu | 3 / 1.69s / https://www.gov.cn/zhengce/content/202511/content_7047090.htm | 5 / 2.13s / https://www.federalreserve.gov/newsevents/pressreleases/monetary20261028a.htm | 稳定，直返官方页 |
+| bing | 5 / 1.78s / https://www.gov.cn/zhengce/content/202511/content_7047090.htm | 5 / 1.77s / https://www.federalreserve.gov/monetarypolicy/fomc.htm | T1 修复后中英文均稳定 |
+| bing_news_rss | 0 / 1.82s / — | 0 / 1.45s / — | 本机真实请求 302 回 bing 首页 HTML（非 RSS）；fixture 解析单测通过 |
+| brave_search | 0 / 0.00s / — | 0 / 0.00s / — | 无 `BRAVE_API_KEY`，自动跳过不发请求 |
+| duckduckgo_search | 0 / 5.10s / — | 0 / 5.11s / — | 本机 ConnectTimeout（未报错，返回空） |
+| google_news_rss | 0 / 2.59s / — | 0 / 2.50s / — | 本机 `news.google.com` ConnectTimeout（返回空） |
+| searxng_search | 5 / 2.90s / https://www.sesunclub.com/gongsi/168.html | 5 / 16.84s / https://wardanddean.com/market-intelligence/deposit-competition-loans-outpace-deposits | 多实例轮询；英文慢且首条相关度低 |
+| seznam_search | 5 / 2.72s / https://xvanoce.cz/ | 5 / 2.47s / https://www.financecalendar.com/event/fomc-rate-decision-october-2026/ | 现有插件，有返回但中文首条不相关 |
+| so360 | 0 / 1.67s / — | 0 / 1.36s / — | 日志 `provider=empty(so360 reason=anti_bot_captcha_redirect)` |
+| tavily_search | 0 / 0.00s / — | 0 / 0.00s / — | 无 `TAVILY_API_KEY`，自动跳过不发请求 |
+| toutiao | 5 / 1.62s / https://weitoutiao.zjurl.cn/ugc/share/wap/thread/1847849898754131/?channel= | 5 / 2.16s / https://www.163.com/dy/article/L70GIFR705399CGD.html | 本次 5/5，历史曾不稳定 |
+| wikipedia | 0 / 24.21s / — | 0 / 24.16s / — | 本机超时返回空 |
+
+结论如实：本机实际稳定能出官方结果的仍是 **baidu + bing** 双源，searxng/seznam/toutiao 可作补充但相关度/耗时波动；DDG/News RSS/wikipedia 受本机网络或目标站重定向影响返回空，so360 captcha 无解。探针仅证明搜索/抓取代码通路，不代表联网答题能力，本地/官方 API 耗时不可外推线上；`evals/live_web/` 仍为 draft，blocked by owner，不冻结不跑分。

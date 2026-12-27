@@ -33,7 +33,7 @@ python agent.py --baseurl <url> --key <token> prompt "<task>"
 
 - `agent.py`：薄入口（CLI → `run_agent` → `<hb_result>`）；`agent_contract.py`、`agent_memory.py`：兼容 shim。
 - `dsh/` 核心包：`dsh/config.py`、`dsh/loop.py`、`dsh/model.py`、`dsh/decision.py`、`dsh/answer.py`、`dsh/memory.py`、`dsh/fetching.py`、`dsh/workspace.py`、`dsh/sandbox.py`、`dsh/tools.py`、`dsh/browser.py`（Phase 4 headless 浏览器工具）、`dsh/providers.py`、`dsh/skills.py`、`dsh/net.py`、`dsh/textutil.py`、`dsh/trace.py`、`dsh/prompts.py`、`dsh/plan_verify.py`（Phase 1 规划/校验/采样/路由纯逻辑）、`dsh/agent_contract.py`。
-- `skills/`：playbook + 2 个 provider；示例：`skills/searxng_search/skill.json`、`skills/searxng_search/provider.py`、`skills/crypto_cipher/skill.json`、`skills/attachment_clues/ocr.py`、`skills/attachment_clues/chart.py`（含 y 轴刻度校准与数值抽取）、`skills/attachment_clues/doc_tables.py`（PDF/CSV/XLSX 表格抽取与跨文件汇总）。大资产（`skills/attachment_clues/rec.onnx` 等）通过 release 资产分发，不入 git 跟踪，见下文“大资产”。
+- `skills/`：playbook + 7 个 provider 插件（`searxng_search`、`seznam_search`、`duckduckgo_search`、`bing_news_rss`、`google_news_rss`、可选有 key 的 `brave_search`/`tavily_search`）；示例：`skills/searxng_search/skill.json`、`skills/searxng_search/provider.py`、`skills/crypto_cipher/skill.json`、`skills/attachment_clues/ocr.py`、`skills/attachment_clues/chart.py`（含 y 轴刻度校准与数值抽取）、`skills/attachment_clues/doc_tables.py`（PDF/CSV/XLSX 表格抽取与跨文件汇总）。大资产（`skills/attachment_clues/rec.onnx` 等）通过 release 资产分发，不入 git 跟踪，见下文“大资产”。
 - `tests/`：`test_agent_core.py`、`test_invariants.py`、`test_sandbox_paths.py`、`test_structured_finalizer.py`、`test_contract_model.py`、`test_report_metrics.py`、`test_skill_lint.py`、`test_run_heldout.py`、`test_verify_live_web.py`、`test_aggregate_runs.py`、`test_contract_audit.py`、`test_phase1_plan_verify.py`、`test_label_distribution.py`、`test_phase2_fixes.py`、`test_verifier_probe.py`、`test_phase3_evidence_store.py`、`test_phase3_citations.py`、`test_phase4_citations_verify.py`、`test_phase4_tools.py`、`test_answer_audit.py`、`test_phase5_citations_recall.py`、`test_failure_miner.py`、`test_playbook_propose.py`、`fixtures/minimal_loop_trace.json`。
 - `evals/`：`run_eval.py` 离线回放回归套件（3 个手写 smoke case + 8 个脱敏真实 trace 冻结回放 case）、`run_heldout.py` 真实模型 held-out/OOD/hard runner（支持 `--repeat N` 稳定性复跑）、`replay_model.py` 本地 OpenAI 兼容回放服务、`heldout/` 冻结 held-out 集、`ood/` 分布外鲁棒集、`hard/` hard-v1 难度卷（42 题，6 类 × 7）、`hard2/` hard-v2 冻结难度卷（42 题、12 hard / 30 medium，见 `evals/hard2/README.md`）、`diagnostics/` Verifier 离线 probe 报告、`live_web/` 真联网检索草案（draft，未冻结、不跑不计分，含人工核验清单）；详见 `evals/README.md`。
 - `scripts/`：`check.ps1` 一键检查、`skill_lint.py` playbook 五段与黑名单校验、`fetch_assets.py` 大资产校验/拉取、`report_metrics.py` 主指标/契约调用统计/失败分类/Phase 1 信号/difficulty×category 双维度与冻结 manifest 校验（支持 `--verify-manifest <dir>`）、`verify_live_web.py` live_web 草案结构与来源可达性核验清单生成（`detail` 记录 HTTP 状态/最终 URL/错误类型，非 2xx 标 ⚠️）、`aggregate_runs.py` 多 run 均值/标准差聚合（含双维度与 `--answers` 不稳定题清单）、`label_distribution.py` score_task label 分布统计、`contract_audit.py` fallback 契约信号只读审计、`answer_audit.py` 答案可复算审计（数值算式复算/文本矛盾检测，输出 diagnostics md+json）、`failure_miner.py` 多 run 失败聚合与脱敏样例、`playbook_propose.py` 基于失败挖掘的 playbook 提案生成与校验（`--apply` 仅改 playbook 与同步字段）；提案记录在 `docs/experiments/`。
@@ -86,6 +86,12 @@ python agent.py --baseurl <url> --key <token> prompt "<task>"
 | `HB_CITE_RECALL` | P0-3 引用召回放宽：默认开（关键 token ≥60% 且 ≥2 个，或数值/URL/保守数值聚合命中即引用）；`0` 回退旧的“全部 token 独立出现”严格匹配 |
 | `HB_BROWSER` | Phase 4 `browser` 工具开关：默认开，`0` 返回 `ERROR: browser unavailable: browser tool disabled by HB_BROWSER=0` |
 | `HB_BROWSER_EXECUTABLE` | 可选，指定 Chromium/Chrome 可执行文件（否则自动探测本地 ms-playwright/系统 Chrome） |
+| `HB_BROWSER_FALLBACK` | `web_fetch` 自动 browser 兜底开关（默认开，`0` 关闭）：403/412/451 或短文本 JS 壳且 browser 可用时渲染一次；单任务最多 2 次、剩余预算 <15s 跳过，失败保留原错误提示 |
+| `HB_SEARCH_DISABLE_PROVIDERS` | 禁用搜索 provider 插件（逗号分隔，如 `so360,duckduckgo_search`）；被禁源在 fanout 前跳过 |
+| `HB_PROVIDER_COOLDOWN_S` | provider 健康冷却秒数（默认 100，范围 5–600）；连续失败≥2 或 captcha 立即进入冷却，冷却中的源在 fanout 跳过 |
+| `HB_SEARCH_QUERY_DEGRADE` / `HB_QUERY_DEGRADE` | `web_search` 空结果/低相关查询降级重试开关（默认开，`0` 关闭）：用去引号去标点、中文≤24字/英文≤6词的简化 query 重试 1 次 |
+| `SEARXNG_URL` | 覆盖 SearXNG 公共实例（逗号分隔）；未设时使用 3 个默认公共实例轮询 + 失败 120s 冷却 |
+| `BRAVE_API_KEY` / `TAVILY_API_KEY` | 可选 API key；缺少时对应 provider 自动跳过（不发请求、不报错、不重试） |
 | `HB_APPLY_PATCH` | Phase 4 `apply_patch` 工具开关：默认开，`0` 返回 `ERROR: apply_patch disabled by HB_APPLY_PATCH=0` |
 
 ## 写一个技能
@@ -415,10 +421,19 @@ hard-v1 冻结卷（42 题）上按 `HB_SAMPLES=1 HB_MODEL_ROUTING=0` 实跑四�
   - OOD `ood_runs/20261227_141933`：**36/36 = 100%**，cited 32/36 = 88.89%（≥85%），coverage 79.17%，avg_rounds 3.75、avg_elapsed 4.515s，health 全绿 → 不回归。
   - heldout `heldout_runs/20261227_140935`：**117/120 = 97.50%**，cited 104/120 = 86.67%（≥85%），coverage 76.35%，avg_elapsed 4.302s；失败 `w15`（341.0 vs 328.5，基线 `121550` 同一题亦失败）、`f04`/`f05`（read_file timeout 无证据 → `无法确定` fallback_abstain，rescue 记 `no_evidence`）。因单次差 1 题按新门槛补一次 repeat（`heldout_runs/20261227_142225`）：**117/120 = 97.50%**，cited 107/120 = 89.17%，coverage 80.97%，avg_elapsed 3.719s；失败 `w15`、`f04`（同上）、`r08`（输出前缀「取到红球的概率是 2/5」exact 不中）。**如实结论：OOD 与引用（≥85%）达标；heldout 两次均 117/120，低于 ≥118/120 目标 1 题（−0.83pt），未完全确认不回归**；失败集中在既有数值错与工具超时/格式随机波动，未发现 T16/T17 重构或拒绝救援逻辑导致的确定性回归；未挑单次结果粉饰，保留全部 run 目录。官方 API 耗时不可外推线上。
 
+## 搜索/抓取能力增强（T1–T5，2026-12-27）
+
+- **T1 修复 bing/so360**：`bing_search` 英文走 Bing RSS（去掉会返回无关热门的 `ensearch=1`，`min_score=1`），中文走 HTML 列表解析 `li.b_algo` 并用 CJK 二元组宽松过滤；`so360_search` 检测最终 URL 含 `qcaptcha.so.com` / 页面含“访问异常页面/验证码”即记日志 `provider=empty(so360 reason=anti_bot_captcha_redirect)` 并返回空，不再死循环。空结果/异常统一记录 `provider=empty(<name> reason=...)`。
+- **T2 新增搜索源（provider 插件，manifest `trusted: true`）**：`duckduckgo_search`（POST `html.duckduckgo.com/html/`、浏览器 UA、1.2s 限速锁、解码 `uddg` 真实 URL）、`searxng_search`（3 个默认公共实例轮询 + 失败 120s 冷却，`SEARXNG_URL` 可覆盖）、`bing_news_rss` / `google_news_rss`（RSS item title/link/description，`source` 分别为 `bing_news_rss` / `google_news_rss`）、可选有 key 的 `brave_search` / `tavily_search`（`requires_env` 缺 key 时 `skill_search`/`plugin_search_jobs` 自动跳过）。`dsh/providers.py` 新增 `_provider_disabled` 支持 `HB_SEARCH_DISABLE_PROVIDERS` 与 `requires_env`；无新依赖。
+- **T3 健康轮询 + 结果合并**：`_PROVIDER_STATE` 泛化为通用 health（`ok/fail/empty/captcha/timeout` 计数、连续失败≥2 或 captcha 冷却默认 100s、`HB_PROVIDER_COOLDOWN_S` 可调），`FetchService` 的 primary/round2 都跳过冷却源并记录超时/空/captcha；`merge_search_results` 用 `canonical_url` 去重、多源命中保留 `sources`、每个结果保留 `source`，按 `relevance_score + 权威域加权(+1.5)` 稳定排序（`.gov/.gov.cn/.edu/.edu.cn/.int` 等后缀及联合国/欧盟等白名单）。
+- **T4 `web_fetch` → `browser` 自动兜底**：`FetchService.fetch_one` 在 `_check_fetch_status` 返回 403/412/451 或检测到 200 短文本 JS 壳（`__NEXT_DATA__`/`ytInitialData`/`window.__INITIAL_STATE__`/`<script` 占主体）时，若 `HB_BROWSER_FALLBACK` 开且 `BrowserService.is_available()` 通过，调 `browser.open` 渲染取正文；输出头标 `fallback=browser reason=...`，仍受 `max_chars` 长度截断；单任务最多 2 次、剩余预算 <15s 跳过、URL 复用协议白名单与 `is_private_host` 校验；browser 不可用/失败保留原 HTTP 错误提示；重复短壳不重复消耗兜底次数。
+- **T5 查询降级重试**：`web_search` 汇总后若所有 provider 0 条或词面相关命中 <2 条，自动以 `simplify_search_query` 去掉引号/标点并截短（中文≤24字、英文≤6词）重试 1 次；仍为空则保留原空结果并记日志；不新增模型调用/轮次；`HB_SEARCH_QUERY_DEGRADE`/`HB_QUERY_DEGRADE` 可关闭。
+- **零 token 自证（非评测）**：用一次性命令直接调 `dsh.providers` 各源各跑 1 条中文+1 条英文查询（不调模型，0 token），本机实测 baidu 3/5、bing 5/5 稳定；searxng、seznam、toutiao 有结果但相关度/耗时波动；so360 仍 captcha 空、wikipedia 超时空、bing_news_rss 被重定向首页、google_news_rss ConnectTimeout、duckduckgo ConnectTimeout；缺 key 的 brave/tavily 秒级跳过。完整探针表与首条 URL 见 `evals/README.md` 末节（仅证明通路，不代表联网答题成绩，本地耗时不可外推线上）。
+
 ## Known limitations
 
 - strict 沙箱（AST/正则黑名单 + 进程内 audit hook）只用于防误操作，**不是安全边界**；真正隔离需要容器或受限用户。
-- **真联网能力未评（N/A）**：`evals/live_web/` 20 题仍为 draft（未冻结、未跑模型，API 余额 402，2026-12-27）。零 token 通路体检见 `evals/diagnostics/web_provider_probe_20261227.md`：直接调 `dsh.providers` 跑 2 条 live 主题查询（0 模型 token）——baidu 稳定可用（1.9s，zh/en 均直达 gov.cn / federalreserve.gov 官方页），bing/so360 空结果、wikipedia 8s 超时、toutiao 不稳定（6→0）→ 网络可用但 provider 冗余薄（实际 1 个稳定源）；只证明搜索通路，不代表联网答题能力，不宣称任何 live 成绩。
+- **真联网能力未评（N/A）**：`evals/live_web/` 20 题仍为 draft（未冻结、未跑模型，API 余额 402，2026-12-27）。零 token 通路体检：早期记录见 `evals/diagnostics/web_provider_probe_20261227.md`（当时仅 baidu 稳定）；T1–T5 增强后的多源探针见 `evals/README.md` 末节——本机 baidu/bing 稳定，searxng/seznam/toutiao 有结果但相关度/耗时不稳定，so360 仍 captcha 空、wikipedia 超时、News RSS 因重定向/网络超时空、DDG ConnectTimeout，可选 brave/tavily 缺 key 自动跳过；只证明搜索/抓取通路，不代表联网答题能力，不宣称任何 live 成绩，本地耗时不可外推线上。
 - 本地 OCR：`skills/attachment_clues/ocr.py` + `skills/attachment_clues/rec.onnx`（PP-OCR rec 模型，release 资产；SHA-256 见“大资产”表）。
 - 历史迭代日志中的分数、Token 与评测结论来自内部实验目录，未随本仓库提供，不可复现；详见 `CHANGELOG.md`。
 - 已完成依赖倒置：FetchService 通过构造注入 `(workspace, providers, net_policy, downloader)` 获得协作者，不再回指 ToolExecutor。

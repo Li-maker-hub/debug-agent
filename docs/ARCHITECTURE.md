@@ -118,10 +118,20 @@ _copy_debug_artifacts() + _collect_outputs() -> trace/summary/evidence_store
 | `HB_SOFT_DEADLINE` / `HB_HARD_DEADLINE` | `125` / `166` s | Soft wrap-up deadline / hard wall clock budget from process start. | Env override; route hard task may add time bonus. |
 | `HB_STRICT_SANDBOX` | `1` | Local `.py` scan + audit hook path restriction for `run_python`. | `HB_STRICT_SANDBOX=0` disables strict hook; `HB_ALLOW_EXTERNAL_PATHS=1` allows external paths. |
 | `HB_BROWSER` / `HB_BROWSER_EXECUTABLE` | `1` / unset | Playwright headless browser tool; optional executable path; missing package degrades gracefully. | `HB_BROWSER=0` disables tool. |
+| `HB_BROWSER_FALLBACK` | `1` | `web_fetch` browser fallback on HTTP 403/412/451 or short JS-shell HTML: renders via `BrowserService.open`, marks `fallback=browser`, max 2/task, skips if remaining <15s, reuses protocol allowlist + `is_private_host`; failures preserve original error. | `HB_BROWSER_FALLBACK=0` disables fallback. |
+| `HB_SEARCH_DISABLE_PROVIDERS` | empty | Comma-separated search provider plugins to skip in fanout (`skill_search`/`plugin_search_jobs`). | Unset enables all trusted/available providers. |
+| `HB_PROVIDER_COOLDOWN_S` | `100` | Generic provider health cooldown after >=2 consecutive failures or captcha (clamped 5-600s); cooled providers are skipped in primary/round-2 fanout. | Env override; health resets per fetch provider state. |
+| `HB_SEARCH_QUERY_DEGRADE` / `HB_QUERY_DEGRADE` | `1` | Empty or low-relevance (<2 lexical hits) `web_search` retries once with simplified query (strip quotes/punctuation; <=24 CJK chars or <=6 words). | `0` disables the single degraded retry. |
+| `SEARXNG_URL` / `BRAVE_API_KEY` / `TAVILY_API_KEY` | unset | Optional search provider config: SearXNG comma-separated instance override (default 3 public instances + 120s failure cooldown); Brave/Tavily keys enable optional providers, missing keys skip without requests/errors/retries. | Unset search keys mean optional providers are gracefully skipped; SearXNG defaults to public instance list. |
 | `HB_APPLY_PATCH` | `1` | Workspace `apply_patch` tool (dry-run/atomic rollback). | `HB_APPLY_PATCH=0` disables. |
 | `HB_SKILLS_DIR` / `HB_PROVIDER_ALLOWLIST` / `HB_ALLOW_UNTRUSTED_PROVIDER_PLUGINS` | built-in skills / empty / `0` | Skill directory, provider allowlist, untrusted provider plugin gate. | Defaults restrict to trusted registry; explicit env required for plugins. |
 | `HB_AGENT_DEBUG_DIR` / `HB_AGENT_LOG` | unset | Copy trace/summary/evidence store to debug dir; agent log path. | Unset writes only standard run trace path. |
 | `HB_ASSET_BASE_URL` / `HB_SANDBOX_SITE_PACKAGES` | empty | Asset downloads and extra sandbox import paths. | Empty means local/no extra site-packages. |
+
+## Search / fetch pipeline (T1-T5)
+
+- `web_search` fans out available providers (core `baidu`, `bing`, `so360`, `toutiao`, `wikipedia` plus trusted plugin providers `searxng_search`, `seznam_search`, `duckduckgo_search`, `bing_news_rss`, `google_news_rss`, optional `brave_search`/`tavily_search` when their API key env exists), skipping cooled/disabled/missing-key sources. Health records `ok/fail/empty/captcha/timeout`; `merge_search_results` deduplicates canonical URLs, annotates multi-source `sources` while keeping `source`, and ranks by lexical relevance plus official-domain authority bonus. If merged results are empty or have <2 lexical hits, round-2 fallbacks run and then one simplified-query retry may run.
+- `web_fetch` checks private-host/protocol rules first, then HTTP status. On 403/412/451 (after `_check_fetch_status`) or a 200 short script-dominated shell (`__NEXT_DATA__`/`ytInitialData`/`window.__INITIAL_STATE__`/`<script`), it may call the existing headless browser renderer under `HB_BROWSER_FALLBACK`; output keeps the standard `URL/HTTP/Title/Saved/Full length` format plus `fallback=browser reason=...`, is truncated by `max_chars`, and falls back to the original error when browser is unavailable or rendering fails.
 
 ## Cost and budget model (measured, not extrapolated)
 
