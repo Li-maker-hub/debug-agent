@@ -25,7 +25,7 @@ class Settings:
     # File names / output envelope
     trace_name: str = "agent_trace.jsonl"
     harness_internal_files: Set[str] = field(
-        default_factory=lambda: {"agent_trace.jsonl", "decision_trace.jsonl", "summary.json"}
+        default_factory=lambda: {"agent_trace.jsonl", "agent_events.jsonl", "decision_trace.jsonl", "summary.json"}
     )
     hb_open: str = "<hb_result>"
     hb_close: str = "</hb_result>"

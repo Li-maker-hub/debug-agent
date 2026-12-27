@@ -167,6 +167,9 @@ class AgentLoop(PlanPhaseMixin, ResearchPhaseMixin, VerifyPhaseMixin, FinalizePh
             dbg.mkdir(parents=True, exist_ok=True)
             stamp = datetime.now(timezone.utc).strftime("%H%M%S") + "_" + hashlib.sha1((st.prompt + str(time.time())).encode("utf-8", "replace")).hexdigest()[:6]
             (dbg / f"trace_{stamp}.jsonl").write_text(st.trace_path.read_text(encoding="utf-8", errors="replace"), encoding="utf-8")
+            events_path = getattr(st.trace, "events_path", None)
+            if events_path is not None and events_path.exists():
+                (dbg / f"events_{stamp}.jsonl").write_text(events_path.read_text(encoding="utf-8", errors="replace"), encoding="utf-8")
             store_enabled = st.memory.evidence_store_enabled()
             if store_enabled:
                 st.memory.save_evidence_store(dbg / "evidence_store.json")

@@ -63,8 +63,12 @@ class Phase1Base(unittest.TestCase):
                     debug_dir.glob("summary_*.json"), key=lambda p: p.stat().st_mtime_ns,
                 )
                 summary = json.loads(summaries[-1].read_text(encoding="utf-8"))
+                trace_text = Path(trace).read_text(encoding="utf-8")
+                events_path = Path(trace).with_name("agent_events.jsonl")
+                if events_path.exists():
+                    trace_text += "\n" + events_path.read_text(encoding="utf-8")
                 trace_events = [
-                    json.loads(line) for line in Path(trace).read_text(encoding="utf-8").splitlines()
+                    json.loads(line) for line in trace_text.splitlines()
                     if line.strip()
                 ]
                 return answer, outputs, trace, gate, summary, calls, trace_events
@@ -252,7 +256,7 @@ class VerifierTests(Phase1Base):
             self.assertEqual(kwargs.get("max_tokens"), 1024)
             self.assertLessEqual(kwargs.get("timeout", 99), 15.0)
             self.assertIsNone(kwargs.get("tools"))
-            trace = loop.state.trace_path.read_text(encoding="utf-8")
+            trace = loop.state.trace.events_path.read_text(encoding="utf-8")
             self.assertIn('"role": "verify"', trace)
 
     def test_verifier_revise_without_safe_correction_keeps_candidate(self):
@@ -390,7 +394,7 @@ class VerifierTests(Phase1Base):
             self.assertEqual(attempt["stage"], "verify")
             self.assertTrue(attempt["accepted"])
             self.assertTrue(any(e.get("role") == "reflection" for e in [
-                json.loads(line) for line in loop.state.trace_path.read_text(encoding="utf-8").splitlines()
+                json.loads(line) for line in loop.state.trace.events_path.read_text(encoding="utf-8").splitlines()
                 if line.strip()
             ]))
 
@@ -710,7 +714,7 @@ class RefusalRescueTests(Phase1Base):
                 self.assertTrue(st.gate_report["ok"], st.gate_report)
                 self.assertEqual(st.gate_report["refusal_rescue"]["rescued_answer"], "42")
             events = [
-                json.loads(line) for line in loop.state.trace_path.read_text(encoding="utf-8").splitlines()
+                json.loads(line) for line in loop.state.trace.events_path.read_text(encoding="utf-8").splitlines()
                 if line.strip()
             ]
             self.assertTrue(any(e.get("role") == "refusal_rescue" for e in events))

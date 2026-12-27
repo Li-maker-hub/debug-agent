@@ -153,6 +153,31 @@ class TraceWriterInvariantTests(unittest.TestCase):
         self.assertEqual(records[1]["role"], "assistant")
         self.assertEqual(records[2]["role"], "tool")
 
+    def test_phase_events_are_split_from_runner_trace(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "agent_trace.jsonl"
+            tw = TraceWriter(path)
+            tw.add("user", content="hi")
+            tw.add("plan", source="model")
+            tw.add("assistant", content="working")
+            tw.add("verify", verdict="pass")
+            tw.add("reflection", accepted=True)
+            tw.add("refusal_rescue", triggered=False)
+            tw.add("tool", name="run_python", arguments={}, result="1")
+            tw.close()
+            main = [
+                json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            events = [
+                json.loads(line) for line in tw.events_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+        self.assertEqual([r["role"] for r in main], ["user", "assistant", "tool"])
+        self.assertEqual([r["seq"] for r in main], [0, 1, 2])
+        self.assertEqual([r["role"] for r in events], ["plan", "verify", "reflection", "refusal_rescue"])
+        self.assertEqual([r["seq"] for r in events], [0, 1, 2, 3])
+
 
 class LoadSkillsInvariantTests(unittest.TestCase):
     def test_builtin_registry_shape_and_playbook_text(self):

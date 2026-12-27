@@ -57,7 +57,7 @@ python agent.py --baseurl <url> --key <token> prompt "<task>"
 
 ## 运行契约与产物
 
-- 运行在 `Path.cwd()` 生成 `agent_trace.jsonl`（字段 `seq/turn/time/role/end_time`，`time` 单调不降，`end_time >= time`）和 `downloads/` 目录；任务预算评估结果写入 debug summary 的 `task_score`/`gate`，不再生成日志型 `decision_trace.jsonl`。
+- 运行在 `Path.cwd()` 生成 `agent_trace.jsonl`（仅 runner 协议角色 `user`/`assistant`/`tool`，字段 `seq/turn/time/role/end_time`，`time` 单调不降，`end_time >= time`）和 `downloads/` 目录；规划/校验/反思/拒答救援等内部阶段调试事件写到独立的 `agent_events.jsonl`（不作为 outputs 提交）；任务预算评估结果写入 debug summary 的 `task_score`/`gate`，不再生成日志型 `decision_trace.jsonl`。
 - 12 个工具（Phase 4 新增 `apply_patch`、`browser`）：`web_search`、`web_fetch`、`crawl`、`web_links`、`run_python`、`run_command`、`read_file`、`write_file`、`list_files`、`use_skill`、`apply_patch`、`browser`。`apply_patch` 支持 unified diff 或 `path`+`old`+`new`、`dry_run`、失败/冲突原子回滚并返回命中行号；`browser`（Playwright headless）支持 `open/click/type/scroll/extract/close`，复用 `net.py` 的 SSRF 私网校验并限制超时/HTML 大小，HTML 与截图落盘 `downloads/`，缺少 Playwright/浏览器时返回 `ERROR: browser unavailable`（不崩不重试）。
 
 | 环境变量 | 作用 |
@@ -405,7 +405,7 @@ hard-v1 冻结卷（42 题）上按 `HB_SAMPLES=1 HB_MODEL_ROUTING=0` 实跑四�
 
 - **T16 拆 `dsh/loop.py`**：拆为 `dsh/state.py`（`RunState` + finalization/gate 工厂）与 `dsh/phases/{plan,research,finalize,verify,gate}.py` 五个 phase mixin；公共 `AgentLoop`/`run_agent`/`RunState` 及 `parse_dsml_tool_calls`/`parse_tool_arguments`/`execute_tool_calls`/`collapse_old_tool_messages`/`trim_messages` 保持 `dsh.loop` 导入兼容，`call_model`/`log` 经 `dsh.loop` 解析以保留既有测试 patch 点。`dsh/loop.py` 从 2640 行降至 **370** 行（`state.py` 103；phases plan 276 / research 732 / finalize 722 / verify 260 / gate 380）。
 - **T17 拆 `dsh/agent_contract.py`**：拆为 `contract_text.py`（228）、`output_contract.py`（400）、`uncertainty.py`（188）、`tool_result.py`（272）、`answer_gate.py`（358）；`agent_contract.py` 保留为 75 行显式 re-export 兼容层（`__all__` 保留公共 API）。纯搬移不改逻辑。
-- **验收**：`python -m unittest discover -s tests` **300 tests OK**；`evals/run_eval.py` 11/11；ruff All checks passed。
+- **验收**：`python -m unittest discover -s tests` **301 tests OK**（新增 trace 分流不变量测试）；`evals/run_eval.py` 11/11；ruff All checks passed。
 - **P0-1 修复 `scripts/check.ps1` 误报（真实状态）**：此前 `check.ps1` 的 forbidden symbols gate 未排除 `scripts/ci.sh`，会自命中 `scripts/ci.sh:39` 的禁词串导致 PS5.1 失败；已在该 gate 的 Paths 加 `:!scripts/ci.sh` 与 `ci.sh` 对齐。修复后 PowerShell 5.1 实跑 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\check.ps1 -Python <3.12>` 走到 `[check] ruff: ok` / `[check] all passed`；`bash scripts/ci.sh` 全绿；`.github/workflows/ci.yml` 的 windows job 运行同一 `check.ps1`、ubuntu job 运行 `ci.sh`。
 - **P0-2 拒答救援（v7）**：`HB_REFUSAL_RESCUE` 默认开（`0` 关闭）。finalize 后、gate 前若候选是拒答占位且有证据（`evidence_count()>0`），做一次无工具 model 调用（`disable_thinking=true`、`max_tokens=2048`、`timeout≤20s`、temperature 0）要求严格 JSON `{answer,evidence_ids,reason}`，`validate_answer(allow_uncertain=False)` 且非拒答且证据 id 有效才替换；结果记 `gate_report.refusal_rescue` 并由 `report_metrics.py` 汇总触发/接受/救回。单测新增 7 条，全量 300 tests OK。G4 v7 `hard2_ab_runs/20261227_134604` = **11/12（91.67%）**，但 rescue 触发 1 / 接受 0 / 救回 0（`h2_w03`/`h2_f03` 为模型自行答对，`h2_w01` 救援后仍拒答），如实不声称靠 rescue 救回。
 - **P0-3 G5 hard-only `HB_SAMPLES_SCOPE`**：默认 `all` 保持历史语义（显式 `HB_SAMPLES` 覆盖全部题）；`hard` 时显式 `HB_SAMPLES` 仅用于 hard，其余 1；不设 `HB_SAMPLES` 仍 hard→3/其他→1。单测覆盖两种语义。旧 G5 run `20261227_123218`（未设 scope，12 题×3=36 槽、后 3 题 402 无效）保留为历史记录；hard-only 全量 `20261227_135533`（24 槽）**11/12 = 91.67%**（hard 6/6、medium 5/6），avg_elapsed 64.788s（hard 99.865s ≈ 3.1× G4 v7），总成功率与 G4 v7 持平、性价比不划算，结论如实写入 `docs/experiments/README.md`。
