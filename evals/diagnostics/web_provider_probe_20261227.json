@@ -1,0 +1,128 @@
+{
+ "probe_date": "2026-12-27",
+ "model_tokens_spent": 0,
+ "note": "Direct provider calls (dsh.providers) without any LLM call; measures search reachability only, not agent task accuracy.",
+ "baidu_state": {
+  "baidu_ok": 2,
+  "baidu_fail": 0,
+  "baidu_last_captcha": false
+ },
+ "results": [
+  {
+   "query_tag": "zh_lw01",
+   "query": "国务院办公厅关于2026年部分节假日安排的通知",
+   "provider": "baidu",
+   "n": 3,
+   "elapsed_s": 1.87,
+   "error": "",
+   "top": [
+    {
+     "title": "官方 国务院办公厅关于2026年部分节假日安排的通知 _其他...",
+     "url": "https://www.gov.cn/zhengce/content/202511/content_7047090.htm"
+    },
+    {
+     "title": "国务院办公厅关于2026年部分节假日安排的通知 - 百度文库",
+     "url": "http://wk.baidu.com/search?fr=aladdin267&ind=0&word=%E5%9B%BD%E5%8A%A1%E9%99%A2%E5%8A%9E%E5%85%AC%E5%8E%85%E5%85%B3%E4%BA%8E2026%E5%B9%B4%E9%83%A8%E5%88%86%E8%8A%82%E5%81%87%E6%97%A5%E5%AE%89%E6%8E%92"
+    },
+    {
+     "title": "国务院办公厅关于2026年部分节假日安排的通知 _新闻...",
+     "url": "https://news.cctv.com/2025/11/04/ARTIzBycPZbvvPD4uW0iYbKR251104.shtml"
+    }
+   ]
+  },
+  {
+   "query_tag": "zh_lw01",
+   "query": "国务院办公厅关于2026年部分节假日安排的通知",
+   "provider": "bing",
+   "n": 0,
+   "elapsed_s": 1.22,
+   "error": "",
+   "top": []
+  },
+  {
+   "query_tag": "zh_lw01",
+   "query": "国务院办公厅关于2026年部分节假日安排的通知",
+   "provider": "so360",
+   "n": 0,
+   "elapsed_s": 1.2,
+   "error": "",
+   "top": []
+  },
+  {
+   "query_tag": "zh_lw01",
+   "query": "国务院办公厅关于2026年部分节假日安排的通知",
+   "provider": "toutiao",
+   "n": 0,
+   "elapsed_s": 1.03,
+   "error": "",
+   "top": []
+  },
+  {
+   "query_tag": "zh_lw01",
+   "query": "国务院办公厅关于2026年部分节假日安排的通知",
+   "provider": "wikipedia",
+   "n": 0,
+   "elapsed_s": 8.06,
+   "error": "",
+   "top": []
+  },
+  {
+   "query_tag": "en_lw02",
+   "query": "FOMC statement October 28 2026 target range federal funds rate",
+   "provider": "baidu",
+   "n": 7,
+   "elapsed_s": 1.94,
+   "error": "",
+   "top": [
+    {
+     "title": "...Board - Federal Reserve issues FOMC statement",
+     "url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261028a.htm"
+    },
+    {
+     "title": "2026 -10-29 FOMC 决议 + 沃什主席记者会讲话稿(官方逐字...",
+     "url": "https://zhuanlan.zhihu.com/p/2098975768223208349"
+    },
+    {
+     "title": "...沃什最新演讲全文(中英对照)_Opening_ October _the",
+     "url": "https://m.sohu.com/a/1095648818_674079"
+    }
+   ]
+  },
+  {
+   "query_tag": "en_lw02",
+   "query": "FOMC statement October 28 2026 target range federal funds rate",
+   "provider": "bing",
+   "n": 0,
+   "elapsed_s": 1.21,
+   "error": "",
+   "top": []
+  },
+  {
+   "query_tag": "en_lw02",
+   "query": "FOMC statement October 28 2026 target range federal funds rate",
+   "provider": "so360",
+   "n": 0,
+   "elapsed_s": 1.19,
+   "error": "",
+   "top": []
+  },
+  {
+   "query_tag": "en_lw02",
+   "query": "FOMC statement October 28 2026 target range federal funds rate",
+   "provider": "toutiao",
+   "n": 0,
+   "elapsed_s": 0.99,
+   "error": "",
+   "top": []
+  },
+  {
+   "query_tag": "en_lw02",
+   "query": "FOMC statement October 28 2026 target range federal funds rate",
+   "provider": "wikipedia",
+   "n": 0,
+   "elapsed_s": 8.04,
+   "error": "",
+   "top": []
+  }
+ ]
+}

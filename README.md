@@ -418,6 +418,7 @@ hard-v1 冻结卷（42 题）上按 `HB_SAMPLES=1 HB_MODEL_ROUTING=0` 实跑四�
 ## Known limitations
 
 - strict 沙箱（AST/正则黑名单 + 进程内 audit hook）只用于防误操作，**不是安全边界**；真正隔离需要容器或受限用户。
+- **真联网能力未评（N/A）**：`evals/live_web/` 20 题仍为 draft（未冻结、未跑模型，API 余额 402，2026-12-27）。零 token 通路体检见 `evals/diagnostics/web_provider_probe_20261227.md`：直接调 `dsh.providers` 跑 2 条 live 主题查询（0 模型 token）——baidu 稳定可用（1.9s，zh/en 均直达 gov.cn / federalreserve.gov 官方页），bing/so360 空结果、wikipedia 8s 超时、toutiao 不稳定（6→0）→ 网络可用但 provider 冗余薄（实际 1 个稳定源）；只证明搜索通路，不代表联网答题能力，不宣称任何 live 成绩。
 - 本地 OCR：`skills/attachment_clues/ocr.py` + `skills/attachment_clues/rec.onnx`（PP-OCR rec 模型，release 资产；SHA-256 见“大资产”表）。
 - 历史迭代日志中的分数、Token 与评测结论来自内部实验目录，未随本仓库提供，不可复现；详见 `CHANGELOG.md`。
 - 已完成依赖倒置：FetchService 通过构造注入 `(workspace, providers, net_policy, downloader)` 获得协作者，不再回指 ToolExecutor。
