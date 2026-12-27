@@ -185,6 +185,7 @@ def call_model(
     temperature: float = 0.1,
     retries: int = 1,
     deadline: Optional[float] = None,
+    disable_thinking: bool = False,
 ) -> Dict[str, Any]:
     """One non-streaming chat completion. Returns the assistant message dict."""
     url = base_url.rstrip("/") + "/chat/completions"
@@ -210,6 +211,8 @@ def call_model(
             "temperature": temperature,
             "stream": False,
         }
+        if disable_thinking:
+            payload["thinking"] = {"type": "disabled"}
         if tools:
             payload["tools"] = tools
             if tool_choice is not None:

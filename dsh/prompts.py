@@ -75,11 +75,11 @@ Prefer the candidate that is best supported by the task wording and any evidence
 
 REFUSAL_RESCUE_PROMPT = """You are rescuing a final answer candidate that abstained even though collected evidence exists.
 Use ONLY the task, the revision plan, the working-memory evidence digest, and the original abstaining candidate below. Tools are disabled; do not call or mention tools.
-If the evidence supports a concrete value, give the single best-supported final answer in the required output format and list the supporting working-memory evidence IDs (for example E1, E2). Do not abstain or repeat an uncertainty placeholder when evidence supports an answer.
-Return ONLY one strict JSON object with exactly these keys (no Markdown fence or prose):
-{"answer": "<best-supported final answer or empty string>", "evidence_ids": ["E1"], "reason": "<short reason>"}
+The evidence digest was collected specifically to answer the task and is normally sufficient. Commit to the single concrete best-supported final answer in the exact required output format; perform any arithmetic, encoding, checksum, or sealing steps described in the evidence carefully. Never output 无法确定, 不确定, unknown, or an empty answer unless the digest contains no concrete value for the task at all. List the supporting working-memory evidence IDs (for example E1, E2).
+Reply immediately with the final JSON object; do not write long analysis or prose.
+Return ONLY one strict JSON object with exactly these keys:
+{"answer": "<best-supported final answer>", "evidence_ids": ["E1"], "reason": "<short reason>"}
 Rules:
 - "answer" must follow the [OUTPUT CONTRACT] and task instructions exactly.
-- "evidence_ids" must be a JSON array of evidence IDs that appear in the Evidence digest; use an empty list only if no evidence supports an answer.
-- If the evidence truly cannot support any answer, return {"answer": "", "evidence_ids": [], "reason": "insufficient evidence"}; never guess.
+- "evidence_ids" must be a JSON array of evidence IDs that appear in the Evidence digest.
 - Never invent facts, units, conversions, or names not present in the evidence."""

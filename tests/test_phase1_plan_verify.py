@@ -701,6 +701,7 @@ class RefusalRescueTests(Phase1Base):
                 self.assertEqual(kwargs.get("tool_choice"), "none")
                 self.assertEqual(kwargs.get("max_tokens"), 2048)
                 self.assertEqual(kwargs.get("temperature"), 0.0)
+                self.assertTrue(kwargs.get("disable_thinking"))
                 self.assertLessEqual(kwargs.get("timeout", 99), 20.0)
                 self.assertIn("Original abstaining candidate", calls[0]["messages"][-1]["content"])
                 self.assertIn("E1", calls[0]["messages"][-1]["content"])

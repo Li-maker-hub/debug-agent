@@ -143,6 +143,8 @@ class ReportMetricsTests(unittest.TestCase):
             {"id": "a", "category": "web", "answer": "x", "truth": "x", "rounds": 2,
              "tokens": 100, "elapsed_s": 1.0, "plan_source": "model",
              "verify": {"triggered": True, "verdict": "revise", "corrected_used": True},
+             "refusal_rescue": {"triggered": True, "accepted": True,
+                                "rescued_answer": "42", "reason": "accepted"},
              "samples": {"enabled": True, "count": 3},
              "model_routing": {"enabled": True, "tier": "hard", "active_model": "big"}},
             {"id": "b", "category": "web", "answer": "x", "truth": "x", "rounds": 1,
@@ -162,6 +164,9 @@ class ReportMetricsTests(unittest.TestCase):
         self.assertEqual(p1["plan_triggered_tasks"], 2)
         self.assertEqual(p1["verify_triggered_tasks"], 1)
         self.assertEqual(p1["verify_corrected_used_tasks"], 1)
+        self.assertEqual(p1["refusal_rescue_triggered_tasks"], 1)
+        self.assertEqual(p1["refusal_rescue_accepted_tasks"], 1)
+        self.assertEqual(p1["refusal_rescue_rescued_tasks"], 1)
         self.assertEqual(p1["samples_enabled_tasks"], 1)
         self.assertEqual(p1["samples_total"], 3)
         self.assertEqual(p1["routing_enabled_tasks"], 1)
@@ -170,6 +175,7 @@ class ReportMetricsTests(unittest.TestCase):
         self.assertIn("By category × difficulty", md)
         self.assertIn("Phase 1 signals", md)
         self.assertIn("Verify corrected_used", md)
+        self.assertIn("Refusal rescue", md)
 
     def test_verify_manifest_hard_and_single_dir(self):
         hard = REPO_ROOT / "evals" / "hard"

@@ -235,6 +235,9 @@ def load_records(inputs: Iterable[Path]) -> List[Dict[str, Any]]:
                     for item in items:
                         if summary:
                             item.setdefault("gate", summary.get("gate"))
+                            summary_gate = summary.get("gate") if isinstance(summary.get("gate"), dict) else {}
+                            if "refusal_rescue" not in item and isinstance(summary_gate.get("refusal_rescue"), dict):
+                                item["refusal_rescue"] = summary_gate.get("refusal_rescue")
                             item.setdefault("task_score", summary.get("task_score"))
                             item.setdefault("llm_summary", summary.get("llm_summary"))
                             item.setdefault("llm_calls", summary.get("llm_calls"))

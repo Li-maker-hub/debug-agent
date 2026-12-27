@@ -82,16 +82,16 @@ class GatePhaseMixin:
         plan = build_revision_plan(
             "refusal", ["candidate_abstained_with_evidence"], issues, 1,
         )
-        digest = st.memory.digest(max_chars=7000, max_tokens=2800)
+        digest = st.memory.digest(max_chars=4500, max_tokens=1800)
         request_messages = [
             {"role": "system", "content": REFUSAL_RESCUE_PROMPT},
             {
                 "role": "user",
                 "content": (
-                    f"Task:\n{st.prompt[:6000]}\n\n"
+                    f"Task:\n{st.prompt[:3500]}\n\n"
                     "Revision plan:\n" + "\n".join(plan) + "\n\n"
                     f"Evidence digest:\n{digest}\n\n"
-                    f"Original abstaining candidate:\n{str(st.answer or '')[:1000]}"
+                    f"Original abstaining candidate:\n{str(st.answer or '')[:200]}"
                 ),
             },
         ]
@@ -100,7 +100,7 @@ class GatePhaseMixin:
                 "refusal_rescue", request_messages,
                 tools=None, tool_choice="none",
                 max_tokens=2048, timeout=timeout, temperature=0.0,
-                retries=0,
+                retries=0, disable_thinking=True,
                 deadline=min(st.hard_deadline - 1.5, time.time() + 20.0),
             )
         except Exception as exc:
