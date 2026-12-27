@@ -1,0 +1,657 @@
+{
+  "set": "hard_v2",
+  "tasks": "evals\\hard2\\tasks.jsonl",
+  "answers": "evals\\hard2\\answers.jsonl",
+  "draft": "evals\\hard2\\draft_answers.md",
+  "n": 42,
+  "counts": {
+    "ok": 41,
+    "suspect": 1,
+    "unverifiable": 0
+  },
+  "suspect_ids": [
+    "h2_k04"
+  ],
+  "unverifiable_ids": [],
+  "items": [
+    {
+      "id": "h2_w01",
+      "category": "web",
+      "label": "hard",
+      "answer": "S2:WY54ZK:4",
+      "draft_answer": "S2:WY54ZK:4",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; v2 audit arithmetic ok; base v1 anchor ok",
+      "notes": [
+        "S2 seal recomputed ok",
+        "v2 audit arithmetic ok",
+        "base v1 anchor ok"
+      ]
+    },
+    {
+      "id": "h2_w02",
+      "category": "web",
+      "label": "hard",
+      "answer": "S2:CIWEVQJ0HZL:8",
+      "draft_answer": "S2:CIWEVQJ0HZL:8",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; v2 audit arithmetic ok; base v1 anchor ok",
+      "notes": [
+        "S2 seal recomputed ok",
+        "v2 audit arithmetic ok",
+        "base v1 anchor ok"
+      ]
+    },
+    {
+      "id": "h2_w03",
+      "category": "web",
+      "label": "medium",
+      "answer": "S2:YMOKSQUWSK0BRWGY4MYG8OFT:18",
+      "draft_answer": "S2:YMOKSQUWSK0BRWGY4MYG8OFT:18",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; F2 checksum ok; base textual anchor noted",
+      "notes": [
+        "S2 seal recomputed ok",
+        "F2 checksum ok",
+        "base textual anchor noted"
+      ]
+    },
+    {
+      "id": "h2_w04",
+      "category": "web",
+      "label": "medium",
+      "answer": "S2:ZS8HSR6GCS8FSM:10",
+      "draft_answer": "S2:ZS8HSR6GCS8FSM:10",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; F2 checksum ok; base textual anchor noted",
+      "notes": [
+        "S2 seal recomputed ok",
+        "F2 checksum ok",
+        "base textual anchor noted"
+      ]
+    },
+    {
+      "id": "h2_w05",
+      "category": "web",
+      "label": "medium",
+      "answer": "S2:RLH2OCUUZA4OGCU8DWW:12",
+      "draft_answer": "S2:RLH2OCUUZA4OGCU8DWW:12",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; F2 checksum ok; base textual anchor noted",
+      "notes": [
+        "S2 seal recomputed ok",
+        "F2 checksum ok",
+        "base textual anchor noted"
+      ]
+    },
+    {
+      "id": "h2_w06",
+      "category": "web",
+      "label": "medium",
+      "answer": "S2:ANJKQCR:5",
+      "draft_answer": "S2:ANJKQCR:5",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; v2 audit arithmetic ok; base v1 anchor ok",
+      "notes": [
+        "S2 seal recomputed ok",
+        "v2 audit arithmetic ok",
+        "base v1 anchor ok"
+      ]
+    },
+    {
+      "id": "h2_w07",
+      "category": "web",
+      "label": "medium",
+      "answer": "S2:LMM4XE:4",
+      "draft_answer": "S2:LMM4XE:4",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; v2 audit arithmetic ok; base v1 anchor ok",
+      "notes": [
+        "S2 seal recomputed ok",
+        "v2 audit arithmetic ok",
+        "base v1 anchor ok"
+      ]
+    },
+    {
+      "id": "h2_t01",
+      "category": "table",
+      "label": "hard",
+      "answer": "S2:MEURWOF5ZPZ:8",
+      "draft_answer": "S2:MEURWOF5ZPZ:8",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; v2 audit arithmetic ok; base v1 anchor ok",
+      "notes": [
+        "S2 seal recomputed ok",
+        "v2 audit arithmetic ok",
+        "base v1 anchor ok"
+      ]
+    },
+    {
+      "id": "h2_t02",
+      "category": "table",
+      "label": "hard",
+      "answer": "S2:HPHYIOK:5",
+      "draft_answer": "S2:HPHYIOK:5",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; v2 audit arithmetic ok; base v1 anchor ok",
+      "notes": [
+        "S2 seal recomputed ok",
+        "v2 audit arithmetic ok",
+        "base v1 anchor ok"
+      ]
+    },
+    {
+      "id": "h2_t03",
+      "category": "table",
+      "label": "medium",
+      "answer": "S2:5TZKVKYL:6",
+      "draft_answer": "S2:5TZKVKYL:6",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; v2 audit arithmetic ok; base v1 anchor ok",
+      "notes": [
+        "S2 seal recomputed ok",
+        "v2 audit arithmetic ok",
+        "base v1 anchor ok"
+      ]
+    },
+    {
+      "id": "h2_t04",
+      "category": "table",
+      "label": "medium",
+      "answer": "S2:JXRVMNMW:6",
+      "draft_answer": "S2:JXRVMNMW:6",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; v2 audit arithmetic ok; base v1 anchor ok",
+      "notes": [
+        "S2 seal recomputed ok",
+        "v2 audit arithmetic ok",
+        "base v1 anchor ok"
+      ]
+    },
+    {
+      "id": "h2_t05",
+      "category": "table",
+      "label": "medium",
+      "answer": "S2:2HZKVGYM:6",
+      "draft_answer": "S2:2HZKVGYM:6",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; v2 audit arithmetic ok; base v1 anchor ok",
+      "notes": [
+        "roster/meters recompute consistent: 3.58",
+        "S2 seal recomputed ok",
+        "v2 audit arithmetic ok",
+        "base v1 anchor ok"
+      ]
+    },
+    {
+      "id": "h2_t06",
+      "category": "table",
+      "label": "medium",
+      "answer": "S2:JDFYZPZ:5",
+      "draft_answer": "S2:JDFYZPZ:5",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; v2 audit arithmetic ok; base v1 anchor ok",
+      "notes": [
+        "S2 seal recomputed ok",
+        "v2 audit arithmetic ok",
+        "base v1 anchor ok"
+      ]
+    },
+    {
+      "id": "h2_t07",
+      "category": "table",
+      "label": "medium",
+      "answer": "S2:AMYC8BOF:6",
+      "draft_answer": "S2:AMYC8BOF:6",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; F2 checksum ok; base textual anchor noted",
+      "notes": [
+        "S2 seal recomputed ok",
+        "F2 checksum ok",
+        "base textual anchor noted"
+      ]
+    },
+    {
+      "id": "h2_c01",
+      "category": "code",
+      "label": "hard",
+      "answer": "S2:AMEK04TF8OFT:9",
+      "draft_answer": "S2:AMEK04TF8OFT:9",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; F2 checksum ok; base v1 anchor ok",
+      "notes": [
+        "S2 seal recomputed ok",
+        "F2 checksum ok",
+        "base v1 anchor ok"
+      ]
+    },
+    {
+      "id": "h2_c02",
+      "category": "code",
+      "label": "hard",
+      "answer": "S2:HKYS8FSM:6",
+      "draft_answer": "S2:HKYS8FSM:6",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; F2 checksum ok; base v1 anchor ok",
+      "notes": [
+        "S2 seal recomputed ok",
+        "F2 checksum ok",
+        "base v1 anchor ok"
+      ]
+    },
+    {
+      "id": "h2_c03",
+      "category": "code",
+      "label": "medium",
+      "answer": "S2:4MOE8BOF:6",
+      "draft_answer": "S2:4MOE8BOF:6",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; F2 checksum ok; base v1 anchor ok",
+      "notes": [
+        "S2 seal recomputed ok",
+        "F2 checksum ok",
+        "base v1 anchor ok"
+      ]
+    },
+    {
+      "id": "h2_c04",
+      "category": "code",
+      "label": "medium",
+      "answer": "S2:QI8DFJKMSQ8FSM:10",
+      "draft_answer": "S2:QI8DFJKMSQ8FSM:10",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; F2 checksum ok; base v1 anchor ok",
+      "notes": [
+        "S2 seal recomputed ok",
+        "F2 checksum ok",
+        "base v1 anchor ok"
+      ]
+    },
+    {
+      "id": "h2_c05",
+      "category": "code",
+      "label": "medium",
+      "answer": "S2:4AUJE9JA8BLXOYBY8IFG:15",
+      "draft_answer": "S2:4AUJE9JA8BLXOYBY8IFG:15",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; F2 checksum ok; base textual anchor noted",
+      "notes": [
+        "S2 seal recomputed ok",
+        "F2 checksum ok",
+        "base textual anchor noted"
+      ]
+    },
+    {
+      "id": "h2_c06",
+      "category": "code",
+      "label": "medium",
+      "answer": "S2:5CLNUUCL8ZWA:9",
+      "draft_answer": "S2:5CLNUUCL8ZWA:9",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; F2 checksum ok; base textual anchor noted",
+      "notes": [
+        "S2 seal recomputed ok",
+        "F2 checksum ok",
+        "base textual anchor noted"
+      ]
+    },
+    {
+      "id": "h2_c07",
+      "category": "code",
+      "label": "medium",
+      "answer": "S2:YZ8DST8DWW:7",
+      "draft_answer": "S2:YZ8DST8DWW:7",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; F2 checksum ok; base v1 anchor ok",
+      "notes": [
+        "S2 seal recomputed ok",
+        "F2 checksum ok",
+        "base v1 anchor ok"
+      ]
+    },
+    {
+      "id": "h2_r01",
+      "category": "reasoning",
+      "label": "hard",
+      "answer": "S2:DFHYCOK:5",
+      "draft_answer": "S2:DFHYCOK:5",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; v2 audit arithmetic ok; base v1 anchor ok",
+      "notes": [
+        "S2 seal recomputed ok",
+        "v2 audit arithmetic ok",
+        "base v1 anchor ok"
+      ]
+    },
+    {
+      "id": "h2_r02",
+      "category": "reasoning",
+      "label": "hard",
+      "answer": "S2:IFYEGGG:5",
+      "draft_answer": "S2:IFYEGGG:5",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; v2 audit arithmetic ok; base v1 anchor ok",
+      "notes": [
+        "S2 seal recomputed ok",
+        "v2 audit arithmetic ok",
+        "base v1 anchor ok"
+      ]
+    },
+    {
+      "id": "h2_r03",
+      "category": "reasoning",
+      "label": "medium",
+      "answer": "S2:GFXEGQG:5",
+      "draft_answer": "S2:GFXEGQG:5",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; v2 audit arithmetic ok; base v1 anchor ok",
+      "notes": [
+        "S2 seal recomputed ok",
+        "v2 audit arithmetic ok",
+        "base v1 anchor ok"
+      ]
+    },
+    {
+      "id": "h2_r04",
+      "category": "reasoning",
+      "label": "medium",
+      "answer": "S2:REA4GX:4",
+      "draft_answer": "S2:REA4GX:4",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; v2 audit arithmetic ok; base v1 anchor ok",
+      "notes": [
+        "S2 seal recomputed ok",
+        "v2 audit arithmetic ok",
+        "base v1 anchor ok"
+      ]
+    },
+    {
+      "id": "h2_r05",
+      "category": "reasoning",
+      "label": "medium",
+      "answer": "S2:5SMV0IGD:6",
+      "draft_answer": "S2:5SMV0IGD:6",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; v2 audit arithmetic ok; base v1 anchor ok",
+      "notes": [
+        "S2 seal recomputed ok",
+        "v2 audit arithmetic ok",
+        "base v1 anchor ok"
+      ]
+    },
+    {
+      "id": "h2_r06",
+      "category": "reasoning",
+      "label": "medium",
+      "answer": "S2:RG8QFY6QOG8OFT:10",
+      "draft_answer": "S2:RG8QFY6QOG8OFT:10",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; F2 checksum ok; base textual anchor noted",
+      "notes": [
+        "S2 seal recomputed ok",
+        "F2 checksum ok",
+        "base textual anchor noted"
+      ]
+    },
+    {
+      "id": "h2_r07",
+      "category": "reasoning",
+      "label": "medium",
+      "answer": "S2:PCEZYX58QCR:6",
+      "draft_answer": "S2:PCEZYX58QCR:6",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; F2 checksum ok; base textual anchor noted",
+      "notes": [
+        "S2 seal recomputed ok",
+        "F2 checksum ok",
+        "base textual anchor noted"
+      ]
+    },
+    {
+      "id": "h2_k01",
+      "category": "crypto",
+      "label": "hard",
+      "answer": "OZMGVIM SROO HVEVM",
+      "draft_answer": "OZMGVIM SROO HVEVM",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "normalized exact answer appears in draft derivation (no contradiction found)"
+    },
+    {
+      "id": "h2_k02",
+      "category": "crypto",
+      "label": "hard",
+      "answer": "LBEOXK UKBWZX GBGX",
+      "draft_answer": "LBEOXK UKBWZX GBGX",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "normalized exact answer appears in draft derivation (no contradiction found)"
+    },
+    {
+      "id": "h2_k03",
+      "category": "crypto",
+      "label": "medium",
+      "answer": "ROBRAH YEK EULB",
+      "draft_answer": "ROBRAH YEK EULB",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "normalized exact answer appears in draft derivation (no contradiction found)"
+    },
+    {
+      "id": "h2_k04",
+      "category": "crypto",
+      "label": "medium",
+      "answer": "SCODXR LLDXR ADBX",
+      "draft_answer": "SCODXR LLDXR ADBX",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "suspect",
+      "reason": "text contradiction: derivation says reverse each word, but answer 'SILVER RIVER GATE' equals pre-reversal 'SILVER RIVER GATE' (reverse_words='REVLIS REVIR ETAG')"
+    },
+    {
+      "id": "h2_k05",
+      "category": "crypto",
+      "label": "medium",
+      "answer": "VZHG GLDVI MRMV",
+      "draft_answer": "VZHG GLDVI MRMV",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "normalized exact answer appears in draft derivation (no contradiction found)"
+    },
+    {
+      "id": "h2_k06",
+      "category": "crypto",
+      "label": "medium",
+      "answer": "QFDBO JLLK",
+      "draft_answer": "QFDBO JLLK",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "normalized exact answer appears in draft derivation (no contradiction found)"
+    },
+    {
+      "id": "h2_k07",
+      "category": "crypto",
+      "label": "medium",
+      "answer": "HTRON ETAG",
+      "draft_answer": "HTRON ETAG",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "normalized exact answer appears in draft derivation (no contradiction found)"
+    },
+    {
+      "id": "h2_f01",
+      "category": "file",
+      "label": "hard",
+      "answer": "S2:DTM5YFHOZPW1ICCERPMWZSG3IPJOZPVCRAF8IFG:29",
+      "draft_answer": "S2:DTM5YFHOZPW1ICCERPMWZSG3IPJOZPVCRAF8IFG:29",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; F2 checksum ok; base textual anchor noted",
+      "notes": [
+        "S2 seal recomputed ok",
+        "F2 checksum ok",
+        "base textual anchor noted"
+      ]
+    },
+    {
+      "id": "h2_f02",
+      "category": "file",
+      "label": "hard",
+      "answer": "S2:TF14KYAOGF:7",
+      "draft_answer": "S2:TF14KYAOGF:7",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; v2 audit arithmetic ok; base v1 anchor ok",
+      "notes": [
+        "S2 seal recomputed ok",
+        "v2 audit arithmetic ok",
+        "base v1 anchor ok"
+      ]
+    },
+    {
+      "id": "h2_f03",
+      "category": "file",
+      "label": "medium",
+      "answer": "S2:YB04DS:4",
+      "draft_answer": "S2:YB04DS:4",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; v2 audit arithmetic ok; base v1 anchor ok",
+      "notes": [
+        "S2 seal recomputed ok",
+        "v2 audit arithmetic ok",
+        "base v1 anchor ok"
+      ]
+    },
+    {
+      "id": "h2_f04",
+      "category": "file",
+      "label": "medium",
+      "answer": "S2:IZJMEGB:5",
+      "draft_answer": "S2:IZJMEGB:5",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; v2 audit arithmetic ok; base v1 anchor ok",
+      "notes": [
+        "S2 seal recomputed ok",
+        "v2 audit arithmetic ok",
+        "base v1 anchor ok"
+      ]
+    },
+    {
+      "id": "h2_f05",
+      "category": "file",
+      "label": "medium",
+      "answer": "S2:WXJKGCT:5",
+      "draft_answer": "S2:WXJKGCT:5",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; v2 audit arithmetic ok; base v1 anchor ok",
+      "notes": [
+        "S2 seal recomputed ok",
+        "v2 audit arithmetic ok",
+        "base v1 anchor ok"
+      ]
+    },
+    {
+      "id": "h2_f06",
+      "category": "file",
+      "label": "medium",
+      "answer": "S2:WL8PTWPUZXDVWTL9EN29WMMQ2V8DWW:22",
+      "draft_answer": "S2:WL8PTWPUZXDVWTL9EN29WMMQ2V8DWW:22",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; F2 checksum ok; base textual anchor noted",
+      "notes": [
+        "S2 seal recomputed ok",
+        "F2 checksum ok",
+        "base textual anchor noted"
+      ]
+    },
+    {
+      "id": "h2_f07",
+      "category": "file",
+      "label": "medium",
+      "answer": "S2:ZZIYCOK:5",
+      "draft_answer": "S2:ZZIYCOK:5",
+      "grader": "exact",
+      "tolerance": null,
+      "verdict": "ok",
+      "reason": "S2 seal recomputed ok; v2 audit arithmetic ok; base v1 anchor ok",
+      "notes": [
+        "S2 seal recomputed ok",
+        "v2 audit arithmetic ok",
+        "base v1 anchor ok"
+      ]
+    }
+  ],
+  "generated_at": "20261227_102043"
+}
