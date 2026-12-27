@@ -96,7 +96,7 @@ function Assert-NoGrepMatches {
     Write-Host "[check] ${Label}: clean"
 }
 
-Assert-NoGrepMatches "forbidden symbols" "choose_playbooks|_apply_web_route_budget|chosen_playbooks|route_result|require_tool_round" @(".", ":!CHANGELOG.md", ":!scripts/check.ps1")
+Assert-NoGrepMatches "forbidden symbols" "choose_playbooks|_apply_web_route_budget|chosen_playbooks|route_result|require_tool_round" @(".", ":!CHANGELOG.md", ":!scripts/check.ps1", ":!scripts/ci.sh")
 Assert-NoGrepMatches "SYSTEM_PROMPT entity names" "Johnson|SPFA|Bellman|parsed_count|BeautifulSoup|index\.json|cmd\.exe|downloads/" @("dsh/prompts.py")
 Assert-NoGrepMatches "README stale terms" "JevDecisionLayer|semantic_choice|select_playbooks|reroute_playbooks|research/|probe/|78 项|53/53" @("README.md")
 
