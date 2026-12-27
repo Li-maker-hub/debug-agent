@@ -115,8 +115,8 @@ class ToolExecutor:
     def _provider_available(self, name: str) -> bool:
         return self.fetch._provider_available(name)
 
-    def _note_provider_result(self, name: str, ok: bool) -> None:
-        return self.fetch._note_provider_result(name, ok)
+    def _note_provider_result(self, name: str, ok: bool, reason: str = "") -> None:
+        return self.fetch._note_provider_result(name, ok, reason)
 
     def web_search(self, args: Dict[str, Any]) -> str:
         return self.fetch.web_search(args)

@@ -7,6 +7,7 @@ import hashlib
 import html as html_lib
 import io
 import json
+import os
 import re
 import time
 import xml.etree.ElementTree as ET
@@ -37,7 +38,11 @@ from .net import (
 from .providers import (
     baidu_search,
     bing_search,
+    consume_provider_reason,
+    note_provider_health,
     plugin_search_jobs,
+    provider_available,
+    provider_cooldown_seconds,
     so360_search,
     toutiao_search,
     wikipedia_search,
@@ -53,12 +58,86 @@ from .textutil import (
     relevance_score,
 )
 
+_AUTHORITY_SUFFIXES = (
+    ".gov", ".gov.cn", ".gov.uk", ".gov.au", ".gov.ca", ".go.jp", ".gouv.fr",
+    ".edu", ".edu.cn", ".edu.au", ".ac.uk", ".int", ".mil",
+)
+_AUTHORITY_WHITELIST = {
+    "europa.eu", "un.org", "who.int", "worldbank.org", "imf.org", "oecd.org",
+    "wto.org", "unesco.org", "fao.org", "undp.org", "unicef.org", "nato.int",
+    "icrc.org", "w3.org", "ietf.org", "rfc-editor.org",
+}
+
+
+def _authority_bonus(url: str) -> float:
+    """Rank official/authoritative domains higher while preserving relevance."""
+    try:
+        host = (urlparse(str(url or "")).netloc or "").lower().split(":")[0]
+    except Exception:
+        return 0.0
+    if host.startswith("www."):
+        host = host[4:]
+    if not host:
+        return 0.0
+    if any(host == s.lstrip(".") or host.endswith(s) for s in _AUTHORITY_SUFFIXES):
+        return 1.5
+    if any(host == d or host.endswith("." + d) for d in _AUTHORITY_WHITELIST):
+        return 1.5
+    return 0.0
+
+
+def merge_search_results(
+    query: str,
+    provider_results: Dict[str, List[Dict[str, str]]],
+    order: List[str],
+    max_results: int,
+) -> List[Dict[str, Any]]:
+    """Canonical-URL dedup, multi-source annotation and authority-weighted rank."""
+    merged: List[Dict[str, Any]] = []
+    by_canon: Dict[str, Dict[str, Any]] = {}
+    for name in order:
+        for src in provider_results.get(name) or []:
+            url = str(src.get("url") or "").strip()
+            canon = canonical_url(url) or url
+            if not canon:
+                continue
+            source = str(src.get("source") or name or "unknown")
+            if canon in by_canon:
+                item = by_canon[canon]
+                sources = item.setdefault("sources", [str(item.get("source") or "")])
+                if source and source not in sources:
+                    sources.append(source)
+                continue
+            item = dict(src)
+            item["url"] = url
+            item["source"] = source
+            item["sources"] = [source]
+            by_canon[canon] = item
+            merged.append(item)
+
+    def _rank_key(item: Dict[str, Any]) -> float:
+        rel = relevance_score(query, item.get("title", ""), item.get("snippet", ""))
+        return -(float(rel) + _authority_bonus(item.get("url", "")))
+
+    merged.sort(key=_rank_key)
+    if not merged:
+        return []
+    out: List[Dict[str, Any]] = []
+    for item in merged:
+        if len(item.get("sources") or []) <= 1:
+            item.pop("sources", None)
+        out.append(item)
+        if len(out) >= max_results:
+            break
+    return out
+
+
 @dataclass
 class FetchProviders:
     """Provider health and search-result cache shared across searches."""
     health: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     search_cache: Dict[str, str] = field(default_factory=dict)
-    cooldown_seconds: float = 90.0
+    cooldown_seconds: float = field(default_factory=lambda: provider_cooldown_seconds())
 
 
 @dataclass
@@ -180,24 +259,23 @@ class FetchService:
         return _url_seen_key(url) in self.net_policy.seen_urls
 
     def _provider_available(self, name: str) -> bool:
-        state = self.providers.health.get(name) or {}
-        return float(state.get("cooldown_until") or 0.0) <= time.time()
+        return provider_available(name, state=self.providers.health)
 
-    def _note_provider_result(self, name: str, ok: bool) -> None:
-        state = self.providers.health.setdefault(name, {
-            "success": 0, "failure": 0, "consecutive_failures": 0, "cooldown_until": 0.0,
-        })
-        state["last_ok"] = bool(ok)
-        state["last_at"] = round(time.time(), 3)
-        if ok:
-            state["success"] = int(state.get("success") or 0) + 1
-            state["consecutive_failures"] = 0
-            state["cooldown_until"] = 0.0
-        else:
-            state["failure"] = int(state.get("failure") or 0) + 1
-            state["consecutive_failures"] = int(state.get("consecutive_failures") or 0) + 1
-            if state["consecutive_failures"] >= 2:
-                state["cooldown_until"] = time.time() + self.providers.cooldown_seconds
+    def _provider_cooldown_seconds(self) -> float:
+        raw = (os.environ.get("HB_PROVIDER_COOLDOWN_S") or "").strip()
+        if raw:
+            try:
+                return max(5.0, min(600.0, float(raw)))
+            except Exception:
+                pass
+        return self.providers.cooldown_seconds
+
+    def _note_provider_result(self, name: str, ok: bool, reason: str = "") -> None:
+        note_provider_health(
+            name, ok, reason or ("ok" if ok else "empty"),
+            state=self.providers.health,
+            cooldown_seconds=self._provider_cooldown_seconds(),
+        )
 
     # ----------------------------- search -----------------------------
     def web_search(self, args: Dict[str, Any]) -> str:
@@ -265,20 +343,16 @@ class FetchService:
         primary_budget = settings.search_timeout_cjk_s if cjk else settings.search_timeout_s
         got = run_jobs_bounded(primary, timeout=primary_budget)
         for name in order:
-            self._note_provider_result(name, bool(got.get(name)))
-        merged: List[Dict[str, str]] = []
-        seen = set()
-
-        def add_results(items: List[Dict[str, str]]) -> None:
-            for src in items:
-                canon = canonical_url(src.get("url", "")) or src.get("url", "")
-                if not canon or canon in seen:
-                    continue
-                seen.add(canon)
-                merged.append(src)
-
-        for name in order:
-            add_results(got.get(name, []))
+            if name not in got:
+                self._note_provider_result(name, False, "timeout")
+            else:
+                items = got.get(name) or []
+                if items:
+                    consume_provider_reason(name, "")
+                    self._note_provider_result(name, True, "ok")
+                else:
+                    self._note_provider_result(name, False, consume_provider_reason(name, "empty"))
+        merged = merge_search_results(q, got, order, max_results)
         # Round 2 fallbacks run concurrently with short timeouts so a
         # blocked provider can never stall the whole search round.
         # Also trigger when the primary results are numerous but lexically
@@ -307,19 +381,23 @@ class FetchService:
             fb = [(name, fn) for name, fn in fb if self._provider_available(name)]
             try:
                 fb_jobs = fb
-                for fname, res2 in run_jobs_bounded(fb_jobs, timeout=settings.search_fallback_timeout_s).items():
-                    self._note_provider_result(fname, bool(res2))
-                    add_results(res2 or [])
+                fb_out = run_jobs_bounded(fb_jobs, timeout=settings.search_fallback_timeout_s)
+                for fname, _fn in fb_jobs:
+                    if fname not in fb_out:
+                        self._note_provider_result(fname, False, "timeout")
+                        continue
+                    res2 = fb_out.get(fname) or []
+                    if res2:
+                        consume_provider_reason(fname, "")
+                        self._note_provider_result(fname, True, "ok")
+                    else:
+                        self._note_provider_result(fname, False, consume_provider_reason(fname, "empty"))
+                    for src in res2:
+                        got.setdefault(fname, []).append(src)
+                order = order + [fname for fname, _fn in fb_jobs if fname not in order]
+                merged = merge_search_results(q, got, order, max_results)
             except Exception as exc:
                 log(f"_run_search_query: 忽略 {type(exc).__name__}: {exc}")
-        if cjk and q_units:
-            # Keep the best lexical matches near the top while preserving
-            # provider order among ties.
-            merged.sort(
-                key=lambda src: relevance_score(q, src.get("title", ""), src.get("snippet", "")),
-                reverse=True,
-            )
-        merged = merged[: max_results]
         if not merged:
             text = f"Query: {q}\n(no results from available search providers)"
         else:

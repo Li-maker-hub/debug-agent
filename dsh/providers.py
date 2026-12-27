@@ -19,20 +19,97 @@ from .net import HTML_HEADERS_MOBILE, HTML_HEADERS_PC
 from .skills import SKILL_REGISTRY
 from .textutil import canonical_url, clean_inline, relevance_score
 
-_BAIDU_BLOCKED_UNTIL = 0.0
-_PROVIDER_STATE = {"baidu_ok": 0, "baidu_fail": 0}
+DEFAULT_PROVIDER_COOLDOWN_S = 100.0
+_PROVIDER_STATE: Dict[str, Dict[str, Any]] = {}
+_PROVIDER_REASONS: Dict[str, str] = {}
+
+
+def provider_cooldown_seconds() -> float:
+    raw = (os.environ.get("HB_PROVIDER_COOLDOWN_S") or "").strip()
+    if raw:
+        try:
+            return max(5.0, min(600.0, float(raw)))
+        except Exception:
+            pass
+    return DEFAULT_PROVIDER_COOLDOWN_S
+
+
+def _provider_entry(name: str, state: Dict[str, Any] | None = None) -> Dict[str, Any]:
+    box = _PROVIDER_STATE if state is None else state
+    entry = box.setdefault(name, {})
+    entry.setdefault("ok", 0)
+    entry.setdefault("fail", 0)
+    entry.setdefault("empty", 0)
+    entry.setdefault("captcha", 0)
+    entry.setdefault("timeout", 0)
+    entry.setdefault("consecutive_failures", 0)
+    entry.setdefault("cooldown_until", 0.0)
+    return entry
+
+
+def provider_available(name: str, state: Dict[str, Any] | None = None) -> bool:
+    entry = _provider_entry(name, state)
+    return float(entry.get("cooldown_until") or 0.0) <= time.time()
+
+
+def note_provider_health(
+    name: str,
+    ok: bool,
+    reason: str = "",
+    state: Dict[str, Any] | None = None,
+    cooldown_seconds: float | None = None,
+) -> Dict[str, Any]:
+    entry = _provider_entry(name, state)
+    now = time.time()
+    entry["last_at"] = round(now, 3)
+    entry["last_ok"] = bool(ok)
+    entry["last_reason"] = reason or ("ok" if ok else "empty")
+    if ok:
+        entry["ok"] = int(entry.get("ok") or 0) + 1
+        entry["consecutive_failures"] = 0
+        entry["cooldown_until"] = 0.0
+    else:
+        entry["fail"] = int(entry.get("fail") or 0) + 1
+        entry["consecutive_failures"] = int(entry.get("consecutive_failures") or 0) + 1
+        if reason == "empty":
+            entry["empty"] = int(entry.get("empty") or 0) + 1
+        elif reason == "captcha":
+            entry["captcha"] = int(entry.get("captcha") or 0) + 1
+        elif reason == "timeout":
+            entry["timeout"] = int(entry.get("timeout") or 0) + 1
+        if entry["consecutive_failures"] >= 2 or reason == "captcha":
+            cd = float(cooldown_seconds) if cooldown_seconds is not None else provider_cooldown_seconds()
+            entry["cooldown_until"] = now + max(5.0, cd)
+    return entry
+
+
+def mark_provider_reason(name: str, reason: str) -> None:
+    _PROVIDER_REASONS[name] = reason
+
+
+def consume_provider_reason(name: str, default: str = "empty") -> str:
+    return _PROVIDER_REASONS.pop(name, default)
+
+
+def provider_health_snapshot(state: Dict[str, Any] | None = None) -> Dict[str, Dict[str, Any]]:
+    box = _PROVIDER_STATE if state is None else state
+    return {k: dict(v) for k, v in box.items()}
+
+
+def reset_provider_health() -> None:
+    _PROVIDER_STATE.clear()
+    _PROVIDER_REASONS.clear()
 
 
 def baidu_search(query: str, max_results: int = 8, timeout: float = 8.0) -> List[Dict[str, str]]:
     """Baidu mobile results; data-log contains the real destination URL."""
-    global _BAIDU_BLOCKED_UNTIL
-    if time.time() < _BAIDU_BLOCKED_UNTIL:
+    if not provider_available("baidu"):
         return []
     endpoints = [
         ("https://www.baidu.com/s", {"wd": query, "rn": "20", "ie": "utf-8"}, HTML_HEADERS_MOBILE),
         ("https://m.baidu.com/s", {"word": query, "rn": "20", "ie": "utf-8"}, HTML_HEADERS_MOBILE),
     ]
-    _PROVIDER_STATE["baidu_last_captcha"] = False
+    captcha_hit = False
     for url, params, headers in endpoints:
         try:
             r = requests.get(url, params=params, headers=headers, timeout=(2.5, min(5.5, timeout)))
@@ -42,7 +119,7 @@ def baidu_search(query: str, max_results: int = 8, timeout: float = 8.0) -> List
             soup = BeautifulSoup(page, "lxml")
             title_tag = soup.title.get_text(" ", strip=True) if soup.title else ""
             if ("安全验证" in title_tag or "验证码" in title_tag) or "wappass.baidu.com" in (r.url or "") or (len(page) < 20000 and "result" not in page):
-                _PROVIDER_STATE["baidu_last_captcha"] = True
+                captcha_hit = True
                 # Both Baidu endpoints share the same anti-bot state; trying
                 # the second endpoint just burns another timeout.
                 break
@@ -114,15 +191,18 @@ def baidu_search(query: str, max_results: int = 8, timeout: float = 8.0) -> List
                     out = relevant
             out = out[:max_results]
             if out:
-                _PROVIDER_STATE["baidu_ok"] += 1
+                note_provider_health("baidu", True)
                 return out
         except Exception as exc:
             log(f"baidu search error ({urlparse(url).netloc}): {type(exc).__name__}: {str(exc)[:100]}")
             continue
-    if _PROVIDER_STATE.get("baidu_last_captcha"):
+    if captcha_hit:
         log("baidu: captcha/blocked; cooling down for this task")
-        _BAIDU_BLOCKED_UNTIL = time.time() + 120
-    _PROVIDER_STATE["baidu_fail"] += 1
+        mark_provider_reason("baidu", "captcha")
+        note_provider_health("baidu", False, "captcha")
+    else:
+        log("provider=empty(baidu reason=no_results)")
+        note_provider_health("baidu", False, "empty")
     return []
 
 
@@ -248,11 +328,11 @@ def bing_search(query: str, max_results: int = 8, timeout: float = 7.0) -> List[
                 timeout=timeout,
             )
             if r.status_code != 200 or not r.text:
-                log(f"provider=empty(bing reason=http_{getattr(r, 'status_code', 'err')})")
+                mark_provider_reason("bing", "empty"); log(f"provider=empty(bing reason=http_{getattr(r, 'status_code', 'err')})")
                 return []
             out = _parse_bing_html(r.text, query, max_results)
             if not out:
-                log("provider=empty(bing reason=no_relevant_html_items)")
+                mark_provider_reason("bing", "empty"); log("provider=empty(bing reason=no_relevant_html_items)")
             return out
 
         r = requests.get(
@@ -270,11 +350,11 @@ def bing_search(query: str, max_results: int = 8, timeout: float = 7.0) -> List[
             timeout=timeout,
         )
         if r.status_code != 200 or not r.text:
-            log(f"provider=empty(bing reason=http_{getattr(r, 'status_code', 'err')})")
+            mark_provider_reason("bing", "empty"); log(f"provider=empty(bing reason=http_{getattr(r, 'status_code', 'err')})")
             return []
         text = r.text.strip()
         if not text.startswith("<?xml") and "<rss" not in text[:200]:
-            log("provider=empty(bing reason=non_rss_response)")
+            mark_provider_reason("bing", "empty"); log("provider=empty(bing reason=non_rss_response)")
             return []
         root = ET.fromstring(text)
         raw_items = []
@@ -301,10 +381,10 @@ def bing_search(query: str, max_results: int = 8, timeout: float = 7.0) -> List[
             if len(out) >= max_results:
                 break
         if not out:
-            log(f"provider=empty(bing reason=no_relevant_items raw={len(raw_items)})")
+            mark_provider_reason("bing", "empty"); log(f"provider=empty(bing reason=no_relevant_items raw={len(raw_items)})")
         return out
     except Exception as exc:
-        log(f"provider=empty(bing reason={type(exc).__name__}: {str(exc)[:100]})")
+        mark_provider_reason("bing", "empty"); log(f"provider=empty(bing reason={type(exc).__name__}: {str(exc)[:100]})")
         return []
 
 
@@ -319,10 +399,10 @@ def so360_search(query: str, max_results: int = 8, timeout: float = 6.0) -> List
         final_url = str(getattr(r, "url", "") or "")
         body_text = r.text or ""
         if r.status_code != 200:
-            log(f"provider=empty(so360 reason=http_{r.status_code})")
+            mark_provider_reason("so360", "empty"); log(f"provider=empty(so360 reason=http_{r.status_code})")
             return []
         if "qcaptcha.so.com" in final_url or "验证码" in body_text[:4000] or "访问异常页面" in body_text[:4000]:
-            log("provider=empty(so360 reason=anti_bot_captcha_redirect)")
+            mark_provider_reason("so360", "captcha"); log("provider=empty(so360 reason=anti_bot_captcha_redirect)")
             return []
         soup = BeautifulSoup(body_text, "lxml")
         out = []
@@ -341,10 +421,10 @@ def so360_search(query: str, max_results: int = 8, timeout: float = 6.0) -> List
             if len(out) >= max_results:
                 break
         if not out:
-            log("provider=empty(so360 reason=no_selector_match)")
+            mark_provider_reason("so360", "empty"); log("provider=empty(so360 reason=no_selector_match)")
         return out
     except Exception as exc:
-        log(f"provider=empty(so360 reason={type(exc).__name__}: {str(exc)[:100]})")
+        mark_provider_reason("so360", "empty"); log(f"provider=empty(so360 reason={type(exc).__name__}: {str(exc)[:100]})")
         return []
 
 

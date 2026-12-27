@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
+from dsh import fetching as dsh_fetching
 from dsh import providers as dsh_providers
+from dsh import tools as dsh_tools
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -309,6 +312,81 @@ class OptionalKeyedProviderTests(unittest.TestCase):
                 mock.patch.dict(dsh_providers.SKILL_REGISTRY, fake, clear=True):
             jobs = dsh_providers.plugin_search_jobs("test", 5)
         self.assertEqual([name for name, _ in jobs], ["plain"])
+
+
+class ProviderHealthAndMergeTests(unittest.TestCase):
+    def test_health_counts_and_cooldown_env(self):
+        with mock.patch.dict(os.environ, {"HB_PROVIDER_COOLDOWN_S": "20"}, clear=False):
+            with tempfile.TemporaryDirectory() as td:
+                ex = dsh_tools.ToolExecutor(Path(td))
+                ex._note_provider_result("p", False, "empty")
+                ex._note_provider_result("p", False, "empty")
+                state = ex.fetch.providers.health["p"]
+                self.assertEqual(state["ok"], 0)
+                self.assertEqual(state["fail"], 2)
+                self.assertEqual(state["empty"], 2)
+                self.assertEqual(state["consecutive_failures"], 2)
+                self.assertFalse(ex._provider_available("p"))
+                self.assertGreater(state["cooldown_until"] - __import__("time").time(), 10)
+                self.assertLessEqual(state["cooldown_until"] - __import__("time").time(), 25)
+                ex._note_provider_result("p", True, "ok")
+                self.assertEqual(state["ok"], 1)
+                self.assertEqual(state["consecutive_failures"], 0)
+                self.assertTrue(ex._provider_available("p"))
+                ex._note_provider_result("q", False, "timeout")
+                self.assertEqual(ex.fetch.providers.health["q"]["timeout"], 1)
+                ex._note_provider_result("r", False, "captcha")
+                self.assertEqual(ex.fetch.providers.health["r"]["captcha"], 1)
+                self.assertFalse(ex._provider_available("r"))
+
+    def test_cooldown_provider_skipped_in_fanout(self):
+        with tempfile.TemporaryDirectory() as td:
+            ex = dsh_tools.ToolExecutor(Path(td))
+            ex._note_provider_result("baidu", False, "empty")
+            ex._note_provider_result("baidu", False, "empty")
+            baidu = mock.Mock(return_value=[{"url": "https://baidu.example/1", "title": "test query", "snippet": "x", "source": "baidu"}])
+            bing = mock.Mock(return_value=[{"url": "https://bing.example/1", "title": "test query", "snippet": "y", "source": "bing"}])
+            with mock.patch.object(dsh_fetching, "plugin_search_jobs", return_value=[]), \
+                    mock.patch.object(dsh_fetching, "baidu_search", baidu), \
+                    mock.patch.object(dsh_fetching, "bing_search", bing), \
+                    mock.patch.object(dsh_fetching, "toutiao_search", return_value=[]), \
+                    mock.patch.object(dsh_fetching, "so360_search", return_value=[]), \
+                    mock.patch.object(dsh_fetching, "wikipedia_search", return_value=[]):
+                out = ex.fetch._run_search_query("测试查询 test query", 6)[1]
+            self.assertFalse(baidu.called)
+            self.assertTrue(bing.called)
+            self.assertIn("https://bing.example/1", out)
+
+    def test_empty_and_timeout_count_as_fail(self):
+        with tempfile.TemporaryDirectory() as td:
+            ex = dsh_tools.ToolExecutor(Path(td))
+            jobs = [("slow", lambda: [])]
+            with mock.patch.object(dsh_fetching, "plugin_search_jobs", return_value=jobs), \
+                    mock.patch.object(dsh_fetching, "baidu_search", return_value=[]), \
+                    mock.patch.object(dsh_fetching, "bing_search", return_value=[]), \
+                    mock.patch.object(dsh_fetching, "run_jobs_bounded", return_value={"baidu": []}):
+                ex.fetch._run_search_query("test query", 4)
+            slow_state = ex.fetch.providers.health["slow"]
+            self.assertEqual(slow_state["timeout"], 1)
+            self.assertGreaterEqual(slow_state["fail"], 1)
+            self.assertGreaterEqual(ex.fetch.providers.health["baidu"]["empty"], 1)
+
+    def test_dedup_sources_and_authority_weight(self):
+        results = {
+            "baidu": [
+                {"url": "https://random.example/report?utm_source=x", "title": "test query report", "snippet": "test query", "source": "baidu"},
+                {"url": "https://www.gov.cn/report?utm_source=a", "title": "test query report", "snippet": "test query", "source": "baidu"},
+            ],
+            "bing": [
+                {"url": "https://www.gov.cn/report", "title": "test query report", "snippet": "test query", "source": "bing"},
+            ],
+        }
+        merged = dsh_fetching.merge_search_results("test query", results, ["baidu", "bing"], 10)
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(merged[0]["url"], "https://www.gov.cn/report?utm_source=a")
+        self.assertEqual(merged[0]["sources"], ["baidu", "bing"])
+        self.assertEqual(merged[0]["source"], "baidu")
+        self.assertNotIn("sources", merged[1])
 
 
 if __name__ == "__main__":
