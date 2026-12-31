@@ -150,8 +150,16 @@ def execute_tool_calls(
                     lambda: executor.execute_result(name, args), budget, f"tool {name}"
                 )
             except TimeoutError as exc:
+                hint = ""
+                if name in ("web_fetch", "crawl", "web_links"):
+                    hint = (
+                        ". NOTE: check downloads/ via list_files for any already-saved non-empty files "
+                        "and parse them locally with run_python (`import pymupdf` for PDFs). If no file "
+                        "was saved for a URL, do NOT retry that same slow/timed-out URL again — it is "
+                        "unreachable or too slow here; use other search results, snippets, or alternative domains."
+                    )
                 res_obj = ToolResult(
-                    name=name, content=f"TOOL ERROR: {exc}", ok=False,
+                    name=name, content=f"TOOL ERROR: {exc}{hint}", ok=False,
                     status="timeout", error=str(exc)[:300],
                 )
             except Exception as exc:  # noqa: BLE001
@@ -165,13 +173,23 @@ def execute_tool_calls(
 
     parallel_names = {"web_search", "web_fetch", "web_links", "read_file", "list_files"}
     if len(tcalls) > 1 and all(str((tc.get("function") or {}).get("name") or "") in parallel_names for tc in tcalls):
-        with ThreadPoolExecutor(max_workers=min(4, len(tcalls))) as ex:
+        # Do NOT use `with ThreadPoolExecutor(...)`: __exit__ calls shutdown(wait=True)
+        # and would block past the wall deadline if an inner call ever stalls.
+        ex = ThreadPoolExecutor(max_workers=min(4, len(tcalls)))
+        try:
             futs = [ex.submit(run_one, i, tc) for i, tc in enumerate(tcalls)]
+            wait_budget = max(1.0, (deadline - time.time()) if deadline is not None else 45.0) + 1.0
+            from concurrent.futures import wait as _fut_wait
+            done_set, _pending = _fut_wait(futs, timeout=wait_budget)
             for f in futs:
+                if f not in done_set:
+                    continue
                 try:
                     f.result()
                 except Exception as exc:
                     log(f"parallel tool failure: {type(exc).__name__}: {exc}")
+        finally:
+            ex.shutdown(wait=False, cancel_futures=True)
     else:
         for i, tc in enumerate(tcalls):
             run_one(i, tc)
@@ -337,7 +355,12 @@ class ResearchPhaseMixin:
         if (
             st.needs_tool_round and not st.tool_round_done and step < st.effective_max_rounds - 1
             and time.time() < st.soft_deadline - 15
+            and st.tool_required_redirects < 2
         ):
+            # Cap tool-use nudges at 2 (same as coverage_redirects): if the model
+            # still refuses to call tools, proceed to finalization instead of
+            # repeating the identical nudge 8 times and burning ~150s online.
+            st.tool_required_redirects += 1
             st.messages.append({
                 "role": "user",
                 "content": (
@@ -422,8 +445,8 @@ class ResearchPhaseMixin:
                 msg = self._call_llm(
                     "research", st.messages,
                     tools=st.tools_for_task, tool_choice="auto",
-                    max_tokens=8192, timeout=remaining, temperature=0.1,
-                    retries=1 if elapsed < 80 else 0,
+                    max_tokens=8192, timeout=max(40.0, float(remaining or 0.0)), temperature=0.1,
+                    retries=0,
                     deadline=st.hard_deadline - 2.0,
                 )
             except Exception as exc:
@@ -458,6 +481,26 @@ class ResearchPhaseMixin:
 
         if not tcalls:
             return self._handle_direct_answer(step) == "continue"
+
+        if st.cap_wrapup_used and step >= st.effective_max_rounds:
+            # Wrap-up step is for final synthesis from gathered evidence, not for
+            # launching one more slow broad search after the round cap (observed
+            # online: a wrap-up web_search wasted 6-45s and polluted memory).
+            for tc in tcalls:
+                name = str((tc.get("function") or {}).get("name") or "")
+                args = parse_tool_arguments((tc.get("function") or {}).get("arguments"))
+                skipped_text = "[Tool execution skipped: research round cap reached. Finalize from existing evidence now.]"
+                st.messages.append({
+                    "role": "tool",
+                    "tool_call_id": str(tc.get("id") or ""),
+                    "content": skipped_text,
+                })
+                st.trace.add(
+                    "tool", name=name, arguments=args, result=skipped_text,
+                    end_time=int(time.time() * 1000),
+                )
+            log("wrap-up step requested tools; skipped tool execution and finalizing now")
+            return False
 
         now2 = time.time()
         if now2 > st.soft_deadline or st.hard_deadline - now2 < 34:
@@ -680,7 +723,12 @@ class ResearchPhaseMixin:
 
     def _run_tool_round(self, step: int, tcalls: List[Dict[str, Any]]) -> bool:
         st = self.state
-        done = execute_tool_calls(st.executor, tcalls, deadline=st.hard_deadline - 4.0)
+        # A single tool batch must not swallow a huge chunk of a 180s budget:
+        # cap routine batches at 25s and near-deadline batches to ~30% of what is left.
+        remaining_wall = max(1.0, st.hard_deadline - time.time())
+        batch_window = min(25.0, max(6.0, remaining_wall * 0.30))
+        batch_deadline = min(st.hard_deadline - 8.0, time.time() + batch_window)
+        done = execute_tool_calls(st.executor, tcalls, deadline=batch_deadline)
         tool_entries, hint, fresh_progress = self._apply_tool_results(done)
         hint = self._augment_tool_hints(tool_entries, hint)
         self._append_tool_messages(step, tool_entries, hint)

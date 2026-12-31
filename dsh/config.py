@@ -141,16 +141,20 @@ def _probe_local_tool_status() -> str:
 
 def redact_sensitive(text: str, key: str = "") -> str:
     out = str(text or "")
-    if key:
-        out = out.replace(key, "[redacted]")
+    # Short keys (e.g. "k" in unit tests) would mangle ordinary words like
+    # "unknown"/"ok" via naive substring replacement; real credentials are long.
+    if key and len(str(key)) >= 8:
+        out = out.replace(str(key), "[redacted]")
+    out = re.sub(r"(?i)(x-harness-[a-z-]+\s*[:=]\s*)\S+", r"\1[redacted]", out)
+    out = re.sub(r"(https?://)[^/\s:@]+:[^/\s@]+@", r"\1[redacted]@", out)
     out = re.sub(
         r"(?i)(authorization\s*[:=]\s*bearer\s+)\S+|(bearer\s+)[A-Za-z0-9._\-]{8,}",
         lambda m: (m.group(1) or m.group(2) or "") + "[redacted]",
         out,
     )
-    out = re.sub(r"(?i)(cookie|set-cookie)\s*[:=][^\r\n]*", r"\1: [redacted]", out)
+    out = re.sub(r"(?i)(['\"]?(?:cookie|set-cookie)['\"]?\s*[:=]\s*)[^\r\n]+", r"\1[redacted]", out)
     out = re.sub(
-        r"(?i)((?:api[_-]?key|access[_-]?token|token|secret|password)\s*[:=]\s*['\"]?)[^\s'\",;&]+",
+        r"(?i)(['\"]?(?:api[_-]?key|access[_-]?token|token|secret|password)['\"]?\s*[:=]\s*['\"]?)[^\s'\",;&}\]]+",
         r"\1[redacted]",
         out,
     )

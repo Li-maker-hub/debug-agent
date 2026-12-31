@@ -6,6 +6,17 @@
 
 依赖（Python 3.12+）：`pip install requests beautifulsoup4 pillow numpy onnxruntime`
 
+> **Harness Bench runner 入口要求（重要）**：线上提交时 `harness-bench run ... -- <Agent>` 请传 **`dsh_agent.exe` 的绝对路径**，不要传 `dsh_agent.cmd`。runner 通过 `promptWithAssets` 把多行题面和 `[附件 N](https://...)` 附件链接拼在换行后，`.cmd` 的 `%*` 批处理转发会在第一个换行处截断题面并丢失全部附件链接；`dsh_agent.exe`（`tools/launcher.cs` 编译）使用 `UseShellExecute=false` 和逐参数引号转义直调 Python，能完整传递多行 prompt 与附件 URL。
+
+### 线上 runner 稳定性加固（本轮未提交 runner，仅本地修复）
+
+- **CLI 硬退出**：真实 CLI 进程在打印并 flush `<hb_result>` 后执行 `os._exit(0)`（可用 `HB_NO_HARD_EXIT=1` 关闭；`main()` 函数仍正常返回 int，兼容进程内单测），防止超时工具遗留的非守护 `ThreadPoolExecutor` 线程在 Python 退出钩子中被 join，造成“答案已产出但 runner 判 180s 超时”。`executor.close()`（浏览器关闭）也加上 4s 上限。
+- **抓取总墙钟超时**：`FetchDownloader.read_response` 除 requests 单次读超时外新增总下载 wall deadline（`max(5s, timeout)`），到点关闭连接抛 `TimeoutError`，杜绝慢速涓流 PDF 在工具报超时后继续下载 90 多秒。
+- **线程池非阻塞收尾**：搜索批量、`web_fetch` 批量（内部批次预算默认 22s，可用 `HB_FETCH_BATCH_BUDGET_S` 调整）、`crawl` 波次与并行工具调度全部改为 `shutdown(wait=False, cancel_futures=True)` 且限时收集结果；单轮工具批次窗口限制为 `min(25s, 剩余预算*30%)`；撞轮数上限后的 wrap-up 步不再执行新工具调用，直接收尾；`needs_tool_round` 的“请先调用工具”重导次数封顶为 2 次（对齐 `coverage_redirects`），避免模型坚持不调工具时原地空转 9 轮烧光预算。
+- **门禁与 rescue 收敛**：修复已通过门禁后因 `final_gate.get("reasons") or reasons` 回退到旧失败原因而继续重试的 bug；门禁 retry 使用 `disable_thinking=True`，不再仅因“发生过 gate_retry”就嵌套调用一次 Verifier，并按最近模型实测耗时动态判断剩余预算是否足够支撑下一次重试；refusal rescue 拒绝接受“目录下有两个镜像文件”这类文件清单元描述答案。
+- **共享 cwd 与附件保护**：严格沙箱下 `run_python` 的工作区 `.py` 预扫描只针对本题代码实际 import 的本地模块（无关残留脚本不再连坐封禁 Python，运行时 audit hook 仍拦截网络/子进程事件）；`[附件 N](url)` 提取后钉入 system prompt，要求优先用 `web_fetch` 拉取本题附件、二进制密文用 `rb` 读取，且当 `downloads/` 在启动时已有前序题目文件时向 Constraints 注入防误用提示。
+- **凭据脱敏**：trace 记录字段、`<hb_result>` 的 `answer` 与 `outputs` 文本统一经过 `redact_sensitive`（短于 8 字符的 key 不做裸子串替换以避免污染普通单词），继续只向 runner 下发的 `base_url`/`key` 发起模型请求。
+
 ```powershell
 python agent.py --baseurl <url> --key <token> prompt "<task>"
 ```

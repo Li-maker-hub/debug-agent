@@ -73,7 +73,7 @@ class PlanPhaseMixin:
             )
             return
         remaining = max(1.0, min(
-            10.0,
+            25.0,
             (st.soft_deadline + 12.0) - now,
             st.hard_deadline - now - 2.0,
         ))
@@ -89,7 +89,7 @@ class PlanPhaseMixin:
                 tools=st.tools_for_task, tool_choice="none",
                 max_tokens=max_tokens, timeout=remaining, temperature=0.0,
                 retries=0,
-                deadline=min(st.hard_deadline - 2.0, t0 + 10.0),
+                deadline=min(st.hard_deadline - 2.0, t0 + 25.0),
             )
         except Exception as exc:
             st.contract_source = "fallback"
@@ -158,13 +158,13 @@ class PlanPhaseMixin:
             {"role": "system", "content": PLANNER_PROMPT},
             {"role": "user", "content": st.prompt[:6000]},
         ]
-        timeout = max(1.0, min(10.0, remaining))
+        timeout = max(1.0, min(25.0, remaining))
         try:
             msg = self._call_llm(
                 "plan", request_messages,
                 tools=None, tool_choice="none",
                 max_tokens=512, timeout=timeout, temperature=0.0,
-                retries=0, deadline=min(st.hard_deadline - 1.5, now + 10.0),
+                retries=0, deadline=min(st.hard_deadline - 1.5, now + 25.0),
             )
         except Exception as exc:
             st.plan = None

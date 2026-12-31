@@ -78,6 +78,7 @@ class RunState:
     web_only_streak: int = 0
     no_progress_streak: int = 0
     coverage_redirects: int = 0
+    tool_required_redirects: int = 0
     recent_evidence_flags: List[bool] = field(default_factory=list)
     cap_wrapup_used: bool = False
     research_tool_outputs: List[Dict[str, Any]] = field(default_factory=list)

@@ -104,12 +104,61 @@ def load_skills() -> Dict[str, Dict[str, Any]]:
 SKILL_REGISTRY = load_skills()
 
 
+def extract_task_attachments(prompt: str) -> List[Dict[str, Any]]:
+    """Extract runner-provided `[附件 N](url)` links (and bare attachment URLs).
+
+    Runner's promptWithAssets appends Markdown links like `[附件 1](https://...)`.
+    Returns a deduplicated list of {index, url, kind} preserving prompt order.
+    """
+    p = str(prompt or "")
+    out: List[Dict[str, Any]] = []
+    seen = set()
+
+    def _kind_of(url: str) -> str:
+        clean = url.split("?", 1)[0].split("#", 1)[0].lower()
+        if re.search(r"\.(?:png|jpe?g|webp|gif|bmp|tiff?)$", clean):
+            return "image"
+        if clean.endswith(".pdf"):
+            return "pdf"
+        if re.search(r"\.(?:zip|rar|7z|tar|gz)$", clean):
+            return "archive"
+        if re.search(r"\.(?:csv|xlsx?|json|tsv)$", clean):
+            return "data"
+        return "file"
+
+    for m in re.finditer(r"\[\s*附件\s*(\d+)\s*\]\(\s*(https?://[^)\s]+)\s*\)", p, re.I):
+        idx = int(m.group(1))
+        url = m.group(2).strip()
+        if url not in seen:
+            seen.add(url)
+            out.append({"index": idx, "url": url, "kind": _kind_of(url)})
+    return out
+
+
+def attachment_prompt_block(prompt: str) -> str:
+    """Pinned system-prompt block so the model uses THIS task's attachment URLs."""
+    items = extract_task_attachments(prompt)
+    if not items:
+        return ""
+    lines = ["## Task attachments (authoritative inputs for THIS task)"]
+    for it in items[:10]:
+        # Strip query strings only for display of the kind? Keep full URL so model can fetch signed OSS links verbatim.
+        lines.append(f"- [附件 {it['index']}]({it['url']}) [{it['kind']}]")
+    lines += [
+        "Rules: Fetch these exact attachment URLs with web_fetch first (check the Saved: path in THIS session's tool output).",
+        "Never substitute unrelated pre-existing files already sitting in downloads/ or the workspace from earlier runs; never read files marked [leftover ...].",
+        "For images/charts use use_skill('attachment_clues') if needed and ocr/chart helpers via run_python; for binary ciphertext/archives/.img/.bin read raw bytes via open(path, 'rb').read(), never utf-8 text.",
+    ]
+    return "\n".join(lines)
+
+
 def _has_visual_attachment(prompt: str) -> bool:
     """Detect that the user turn carries an image/attachment modality.
 
-    This is an input-modality signal (not a task keyword): when an image is
-    present, the text-only attachment playbook should always be active so the
-    model does not waste rounds trying to download/OCR pixels.
+    Input-modality signal: callers (loop.prepare) use it to set needs_tool_round
+    so attachment tasks get nudged to actually fetch/inspect their attachment
+    rather than answering purely from memory. (Gate no longer converts concrete
+    answers into refusals over unverified tool rounds.)
     """
     p = str(prompt or "")
     return bool(

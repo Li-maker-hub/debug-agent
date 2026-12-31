@@ -8,13 +8,79 @@ The runner accepts only conversation records (`user` / `assistant` / `tool`) in
 from __future__ import annotations
 
 import json
+import os
+import re
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict
-from .config import log
+from .config import log, redact_sensitive, settings
 
 PROTOCOL_ROLES = ("user", "assistant", "tool")
 EVENTS_FILE_NAME = "agent_events.jsonl"
+
+
+_SENSITIVE_FIELD_KEYS = {
+    "token", "apikey", "api_key", "access_token", "authorization", "password",
+    "secret", "cookie", "setcookie", "set-cookie",
+}
+
+_ATTACHMENT_MD_LINK_RE = re.compile(r"([!\[]\s*附件\s*\d+\s*\])\(\s*https?://[^)\s]+\s*\)")
+_SIGNED_URL_QUERY_RE = re.compile(
+    r"(https?://[^\s\)\]\"'<>?]+)\?([^\s\)\]\"'<>]*)",
+    re.I,
+)
+_SENSITIVE_QUERY_KEYS_RE = re.compile(
+    r"(?:^|&)(?:signature|expires|ossaccesskeyid|awsaccesskeyid|security-token|x-amz-signature|x-amz-credential|token|access_token)=",
+    re.I,
+)
+
+
+def make_external_trace_path(trace_name: str = "agent_trace.jsonl") -> Path:
+    """Place client trace (and sibling agent_events.jsonl) outside task cwd.
+
+    Official runner docs: formal transcripts are collected by the platform model
+    gateway; the client trace is only read from the absolute path passed in
+    `<hb_result>.trace`. Keeping it outside cwd stops `run_python` `os.walk` from
+    letting the model read its own live conversation mid-task.
+    """
+    safe_name = Path(str(trace_name or "agent_trace.jsonl")).name or "agent_trace.jsonl"
+    root = Path(tempfile.gettempdir()) / f"hb_agent_traces_{os.getpid()}"
+    root.mkdir(parents=True, exist_ok=True)
+    run_dir = Path(tempfile.mkdtemp(prefix="run_", dir=str(root)))
+    return (run_dir / safe_name).resolve()
+
+
+def _redact_urls_in_trace_text(text: str) -> str:
+    """Omit signed attachment URLs per official trace guidance while keeping [附件 N]."""
+    s = _ATTACHMENT_MD_LINK_RE.sub(r"\1", text)
+
+    def _strip_signed_qs(m: re.Match) -> str:
+        base_url, qs = m.group(1), m.group(2)
+        if _SENSITIVE_QUERY_KEYS_RE.search(qs or ""):
+            return base_url + "?[query-omitted]"
+        return m.group(0)
+
+    return _SIGNED_URL_QUERY_RE.sub(_strip_signed_qs, s)
+
+
+def _redact_trace_value(value: Any) -> Any:
+    """Recursively redact credentials in trace fields without changing schema."""
+    key = settings.debug_key or ""
+    if isinstance(value, str):
+        return _redact_urls_in_trace_text(redact_sensitive(value, key))
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            kn = str(k or "").strip().lower().replace("-", "_")
+            if kn in _SENSITIVE_FIELD_KEYS or kn.replace("_", "") in _SENSITIVE_FIELD_KEYS:
+                out[k] = "[redacted]" if v else v
+            else:
+                out[k] = _redact_trace_value(v)
+        return out
+    if isinstance(value, list):
+        return [_redact_trace_value(v) for v in value]
+    return value
 
 
 class TraceWriter:
@@ -25,6 +91,7 @@ class TraceWriter:
         self.event_seq = 0
         self.turn = 1
         self.last_time = 0
+        path.parent.mkdir(parents=True, exist_ok=True)
         self._fh = path.open("w", encoding="utf-8", newline="\n")
         self._events_fh = None
 
@@ -43,7 +110,7 @@ class TraceWriter:
                     v = max(int(v), now_ms)
                 except Exception:
                     v = now_ms
-            record[k] = v
+            record[k] = _redact_trace_value(v)
         return record
 
     def add(self, role: str, **fields: Any) -> None:

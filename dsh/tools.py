@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List
@@ -15,6 +16,79 @@ from .sandbox import Sandbox
 from .skills import SKILL_REGISTRY
 from .textutil import _extract_urls_from_text, _url_seen_key
 from .workspace import Workspace
+
+
+_CRITICAL_HEADING_RE = re.compile(
+    r"top rules|timeout|round discipline|completion_criteria|exit_criteria|anti_patterns|core rule",
+    re.I,
+)
+
+
+def _split_playbook_blocks(text: str):
+    """Split markdown into (heading_title, block_text) on level-2 '## ' headings."""
+    lines = str(text or "").splitlines()
+    blocks = []
+    cur_head = ""
+    cur_lines = []
+    for ln in lines:
+        if ln.startswith("## ") and not ln.startswith("### "):
+            if cur_lines:
+                blocks.append((cur_head, "\n".join(cur_lines).strip()))
+            cur_head = ln[3:].strip()
+            cur_lines = [ln]
+        else:
+            cur_lines.append(ln)
+    if cur_lines:
+        blocks.append((cur_head, "\n".join(cur_lines).strip()))
+    return [(h, t) for h, t in blocks if t]
+
+
+def _select_playbook_text(full_text: str, blocks, budget: int, name: str) -> str:
+    if len(full_text) <= budget:
+        return full_text
+    must_idx = {i for i, (h, _) in enumerate(blocks) if h and _CRITICAL_HEADING_RE.search(h)}
+    selected = set(must_idx)
+    total = sum(len(blocks[i][1]) + 2 for i in selected)
+    # If critical blocks alone exceed budget, fall back to head+tail character slice.
+    if total > budget:
+        head_take = max(0, (budget - 200) // 3)
+        tail_take = max(0, budget - 200 - head_take)
+        return (
+            full_text[:head_take]
+            + f"\n\n[... middle omitted; use use_skill(name='{name}', section='<keyword>') ...]\n\n"
+            + full_text[-tail_take:]
+        )
+    for i, (_h, txt) in enumerate(blocks):
+        if i in selected:
+            continue
+        need = len(txt) + 2
+        if total + need <= budget:
+            selected.add(i)
+            total += need
+    omitted = [blocks[i][0] for i in range(len(blocks)) if i not in selected and blocks[i][0]]
+    parts = []
+    omitted_inserted = False
+    for i, (_h, txt) in enumerate(blocks):
+        if i in selected:
+            parts.append(txt)
+        elif not omitted_inserted:
+            hint = (
+                f"\n[... omitted middle sections: {', '.join(omitted) or '(details)'}. "
+                f"Critical rules, exit criteria and anti_patterns are all preserved below. "
+                f"To read an omitted section, call use_skill(name='{name}', section='<keyword>'). ...]\n"
+            )
+            parts.append(hint)
+            omitted_inserted = True
+    out = "\n\n".join(parts)
+    return out[: budget + 200]
+
+
+def _compact_skill_reminder(full_text: str, name: str) -> str:
+    blocks = _split_playbook_blocks(full_text)
+    picked = [txt for h, txt in blocks if h and _CRITICAL_HEADING_RE.search(h)]
+    text = "\n\n".join(picked) if picked else full_text
+    return text[:2200]
+
 
 @dataclass
 class ToolResult:
@@ -46,6 +120,7 @@ class ToolExecutor:
 
     def __init__(self, root: Path) -> None:
         self.root = root.resolve()
+        self.task_start_time = time.time()
         self.downloads = self.root / "downloads"
         self.workspace = Workspace(self)
         self.providers = FetchProviders()
@@ -205,6 +280,7 @@ class ToolExecutor:
 
     def use_skill(self, args: Dict[str, Any]) -> str:
         name = str(args.get("name") or "").strip().replace("-", "_")
+        section = str(args.get("section") or "").strip()
         playbooks = SKILL_REGISTRY["playbooks"]
         if not playbooks:
             return "No skill playbooks are installed."
@@ -215,7 +291,44 @@ class ToolExecutor:
         pb = playbooks.get(name)
         if not pb:
             return f"ERROR: unknown skill '{name}'. Available: " + ", ".join(playbooks.keys())
-        return str(pb.get("text") or "").strip()[:6000]
+        full_text = str(pb.get("text") or "").strip()
+        try:
+            budget = int(args.get("max_chars") or 12500)
+        except (TypeError, ValueError):
+            budget = 12500
+        # Model tool messages allow settings.max_tool_result_chars * 2 (14000) chars;
+        # stay safely below that so use_skill output is never mid-word cut off.
+        budget = max(1500, min(budget, 13000))
+
+        cache = getattr(self, "_use_skill_cache", None)
+        if cache is None:
+            cache = self._use_skill_cache = set()
+        cache_key = f"{name}::{section.lower() or '<all>'}"
+
+        blocks = _split_playbook_blocks(full_text)
+        if section:
+            sec_l = section.lower()
+            matched = [b for b in blocks if sec_l in b[0].lower()]
+            if not matched:
+                heads = ", ".join(h for h, _ in blocks if h)[:400]
+                return f"Section '{section}' not found in skill '{name}'. Available sections: {heads}"
+            joined = "\n\n".join(b[1] for b in matched)
+            if len(joined) > budget:
+                joined = joined[:budget] + f"\n...[section '{section}' truncated at {budget} chars]"
+            out = joined
+        else:
+            out = _select_playbook_text(full_text, blocks, budget, name)
+
+        if cache_key in cache and not section:
+            reminder = _compact_skill_reminder(full_text, name)
+            return (
+                f"[Note: playbook '{name}' was already loaded earlier in this task. "
+                "To avoid context bloat, here is its compact critical-rules reminder (full text is in the earlier tool message unless archived):\n\n"
+                + reminder
+                + f"\n\n(If you need a specific omitted section verbatim, call use_skill(name='{name}', section='<heading keyword>')).]"
+            )
+        cache.add(cache_key)
+        return out
 
     def execute(self, name: str, args: Dict[str, Any]) -> str:
         try:
@@ -295,13 +408,17 @@ TOOLS = [
     ),
     tool_def(
         "use_skill",
-        "Load the full instructions of a research skill playbook listed in the compact skill index in the system prompt. Call it only when the skill's one-line description matches the current task or tool phase.",
-        {"name": {"type": "string", "description": "Skill name from the skill index"}},
+        "Load the instructions of a research skill playbook listed in the compact skill index in the system prompt. Returns the complete playbook when it fits, otherwise preserves critical rules and exit/anti-pattern sections and lets you read omitted sections with 'section'. Do not call it repeatedly for the same skill. Call it only when the skill's one-line description matches the current task or tool phase.",
+        {
+            "name": {"type": "string", "description": "Skill name from the skill index"},
+            "section": {"type": "string", "description": "Optional heading keyword (e.g. 'Step 3' or 'anti_patterns') to read only matching sections"},
+            "max_chars": {"type": "integer", "description": "Max characters to return (default 12500, cap 13000)"},
+        },
         [],
     ),
     tool_def(
         "web_fetch",
-        "Open one or more URLs (GET by default; optional POST data/headers) and return readable text. Supports HTML, PDF, CSV/TSV, JSON, XLSX and images (images are saved to downloads/ for OCR/pixel analysis). HTML and plain-text pages are saved under downloads/ with a 'Saved:' path and 'Full length: N chars' header, so long files can be counted/parsed with run_python. Batch calls must start with `BATCH_SUMMARY ok=K/N` and one `[status] URL saved=... title=...` receipt per URL; copy batch URLs verbatim from earlier tool output only (never guess subdomains). If ok<N or a receipt has `NEW_URL_NOT_IN_TRANSCRIPT`/4xx, re-extract exact links from the source page and refetch missing pages. For long pages/tables/posts pass 'focus' with distinctive keywords or an exact caption phrase to extract matching paragraphs/rows. Prefer official/primary pages and data tables; do not rely on search snippets alone.",
+        "Open one or more URLs (GET by default; optional POST data/headers) and return readable text. Supports HTML, PDF, CSV/TSV, JSON, XLSX and images (images are saved to downloads/ for OCR/pixel analysis). HTML and plain-text pages are saved under downloads/ with a 'Saved:' path and 'Full length: N chars' header, so long files can be counted/parsed with run_python. Batch calls must start with `BATCH_SUMMARY ok=K/N` and one `[status] URL saved=... title=...` receipt per URL; copy batch URLs verbatim from earlier tool output only (never guess subdomains). If ok<N or a receipt has `NEW_URL_NOT_IN_TRANSCRIPT`/4xx, re-extract exact links from the source page and refetch missing pages. For long pages/tables/posts pass 'focus' with distinctive keywords or an exact caption phrase to extract matching paragraphs/rows. Prefer official/primary pages and data tables; do not rely on search snippets alone. For large PDFs fetch ONE URL at a time; if a batch times out, check list_files on downloads/ for already-saved files before retrying.",
         {
             "url": {"type": "string", "description": "URL to open"},
             "urls": {"type": "array", "items": {"type": "string"}, "description": "Up to 8 URLs to open in parallel"},
@@ -335,19 +452,19 @@ TOOLS = [
     ),
     tool_def(
         "run_python",
-        "Run Python code with the configured interpreter in the task workspace (default 30s, max 120s). Use this for ALL Python work: calculations, parsing saved HTML/tables, image OCR/pixel analysis (`import ocr; print(ocr.ocr_image('downloads/x.jpg'))` for screenshot text; `import chart; print(chart.analyze_chart('downloads/x.png'))` for line charts; PIL/numpy for custom checks), crypto/cipher decoding (`import ciphers as C`), and testing snippets. A loop expected to take more than 120s must be split into chunks whose progress is persisted to a workspace file and resumed in later calls (first run a 1-2s pilot to measure iterations/sec). An omitted timeout that hits the 30s default automatically retries once with 120s. Print concise results with print(); never slice-truncate a long string before printing/copying it (print(len(s)) first, then print the full value or save it to a file). For long scripts, write a .py file and execute it inside run_python via `exec(open('script.py', encoding='utf-8').read())`.",
+        "Run Python code with the configured interpreter in the task workspace (single attempt, default 45s, max 120s; NEVER auto-retried on timeout, and automatically shortened near the task deadline so time is left to submit). STRICT SANDBOX: network imports (requests/urllib/httpx/socket) are BLOCKED here — use web_fetch/crawl for HTTP; installed libs include pymupdf (or fitz), pypdf, bs4, lxml, PIL, Crypto (PyCryptodome), numpy, but pandas/openpyxl/cryptography are NOT installed (parse .xlsx locally with stdlib zipfile + xml.etree.ElementTree). Use this for ALL Python work: calculations, parsing saved HTML/tables/PDFs (for long PDFs search pages with pymupdf locally instead of only reading the first 5 pages), image OCR/pixel analysis (`import ocr; print(ocr.ocr_image('downloads/x.jpg'))` for screenshot text; `import chart; print(chart.analyze_chart('downloads/x.png'))` for line charts), crypto/cipher decoding (`import ciphers as C`), and testing snippets. Heavy loops must be split into chunks whose progress is persisted to a workspace file and resumed in later calls (first run a 1-2s pilot to measure iterations/sec). Print concise results with print(); never slice-truncate a long string before printing/copying it (print(len(s)) first, then print the full value or save it to a file). For long scripts, write a .py file and execute it inside run_python via `exec(open('script.py', encoding='utf-8').read())`.",
         {
             "code": {"type": "string", "description": "Python source code"},
-            "timeout": {"type": "integer", "description": "Seconds, 1-120 (default 30; max 120; omitted timeout auto-retries once at 120s)"},
+            "timeout": {"type": "integer", "description": "Seconds, 1-120 (default 45; max 120; single attempt, never auto-retried, capped near task hard deadline)"},
         },
         ["code"],
     ),
     tool_def(
         "run_command",
-        "Run ONE simple non-Python shell command in the task workspace (default 30s, max 120s) for compiling/running C/C++ programs, listing files, or test suites. STRICT SANDBOX: no `&& || & | > < ;` shell chaining/redirection and no `..` parent-directory paths; use list_files to inspect directories, and run_python for multi-step logic or to write output files. Check the startup tool probe in the system prompt before calling a compiler marked no. Commands/loops expected to exceed 120s must be split into chunks with progress saved to a workspace file for resumption; an omitted timeout that hits 30s automatically retries once with 120s.",
+        "Run ONE simple non-Python shell command in the task workspace (single attempt, default 30s, max 120s; NEVER auto-retried on timeout, and shortened near the task deadline) for compiling/running C/C++ programs, listing files, or test suites. STRICT SANDBOX: network commands like curl/wget/powershell are blocked (use web_fetch/crawl instead); no `&& || & | > < ;` shell chaining/redirection and no `..` parent-directory paths; use list_files to inspect directories, and run_python for multi-step logic or to write output files. Check the startup tool probe in the system prompt before calling a compiler marked no. Commands/loops expected to exceed the timeout must be split into chunks with progress saved to a workspace file for resumption.",
         {
             "command": {"type": "string", "description": "Shell command to run in task workspace"},
-            "timeout": {"type": "integer", "description": "Seconds, 1-120 (default 30; max 120; omitted timeout auto-retries once at 120s)"},
+            "timeout": {"type": "integer", "description": "Seconds, 1-120 (default 30; max 120; single attempt, never auto-retried, capped near task hard deadline)"},
         },
         ["command"],
     ),

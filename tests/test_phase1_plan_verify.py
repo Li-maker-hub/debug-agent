@@ -98,7 +98,7 @@ class PlannerTests(Phase1Base):
         self.assertEqual(len(calls), 2)
         self.assertEqual(calls[0]["messages"][0]["content"], PLANNER_PROMPT)
         self.assertEqual(calls[0]["kwargs"].get("max_tokens"), 512)
-        self.assertLessEqual(calls[0]["kwargs"].get("timeout", 99), 10.0)
+        self.assertLessEqual(calls[0]["kwargs"].get("timeout", 99), 25.0)
         self.assertIsNone(calls[0]["kwargs"].get("tools"))
         system_text = calls[1]["messages"][0]["content"]
         self.assertIn("[TASK PLAN]", system_text)

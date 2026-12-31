@@ -35,8 +35,66 @@ def log(msg: str) -> None:
     _loop.log(msg)
 
 
+_FILE_SIZE_ITEM_RE = re.compile(r"\S+\s*\(\s*\d+\s*bytes?\s*\)", re.I)
+_CONCRETE_VALUE_RE = re.compile(
+    r"(?:flag\{[^}]+\}|[\"'][^\"'\n]{2,80}[\"']|\d+(?:\.\d+)?|[A-Za-z0-9]{5,}|[=:：]\s*\S{2,})",
+    re.I,
+)
+_PLAIN_PATH_LINE_RE = re.compile(r"[\w./\\-]+\.[\w.\-]+")
+
+
+def _has_actionable_rescue_evidence(memory: Any) -> bool:
+    """True only when memory holds non-listing evidence with extractable values.
+
+    Prevents bare `list_files` directory listings from triggering a tool-less
+    rescue that then hallucinates a flag/code from filenames.
+    """
+    items = getattr(memory, "evidence", None) or []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        tool = str(item.get("tool") or "").strip().lower()
+        if tool == "list_files":
+            continue
+        raw_text = str(item.get("text") or item.get("quote") or "")
+        cleaned = _FILE_SIZE_ITEM_RE.sub(" ", raw_text).strip()
+        if not cleaned:
+            continue
+        lines = [ln.strip() for ln in cleaned.splitlines() if ln.strip()]
+        if lines and all(_PLAIN_PATH_LINE_RE.fullmatch(ln) for ln in lines):
+            continue
+        if _CONCRETE_VALUE_RE.search(cleaned):
+            return True
+    return False
+
+
+_FILE_META_ANSWER_RE = re.compile(
+    r"(?:目录下|当前目录|工作目录|文件夹|downloads/|镜像文件|文件列表|个文件\s*[：:])",
+    re.I,
+)
+
+
+def _is_file_inventory_meta_answer(text: str) -> bool:
+    """Detect 'there are two .img files in downloads/' non-answers.
+
+    Observed online when a refusal rescue turned a crypto-task abstention into a
+    description of leftover workspace files. Never accept it as the answer unless
+    the task itself explicitly asks for a file listing.
+    """
+    return bool(_FILE_META_ANSWER_RE.search(str(text or "")))
+
+
 class GatePhaseMixin:
     """Phase methods extracted unchanged from AgentLoop."""
+
+    def _recent_llm_avg_s(self, default: float = 5.0) -> float:
+        """Mean wall seconds of the last few measured model calls."""
+        vals = [
+            float(c.get("elapsed_ms") or 0) / 1000.0
+            for c in (self.state.llm_calls or [])[-4:]
+            if float(c.get("elapsed_ms") or 0) > 0
+        ]
+        return (sum(vals) / len(vals)) if vals else float(default)
 
     def _run_refusal_rescue(self) -> None:
         """P0-2: rescue an abstaining candidate when evidence exists.
@@ -69,10 +127,15 @@ class GatePhaseMixin:
             report["reason"] = "no_evidence"
             _record()
             return
+        if not _has_actionable_rescue_evidence(st.memory):
+            report["reason"] = "no_actionable_evidence"
+            log("refusal rescue skipped: only file listings / non-value evidence in memory")
+            _record()
+            return
 
         report["triggered"] = True
         remaining = st.hard_deadline - time.time()
-        if remaining < 6.0:
+        if remaining < max(8.0, self._recent_llm_avg_s() + 6.0):
             report["reason"] = "skipped_budget"
             log("refusal rescue skipped: insufficient remaining budget")
             _record()
@@ -130,6 +193,12 @@ class GatePhaseMixin:
         cleaned = clean_final_answer(payload["answer"], st.prompt, st.contract).strip()
         if not cleaned or is_refusal_candidate(cleaned):
             report["reason"] = "still_refusal"
+            _record()
+            return
+        if _is_file_inventory_meta_answer(cleaned) and not re.search(
+            r"列出.*文件|有哪些文件|文件列表|list\s+(?:the\s+)?files|which\s+files", st.prompt, re.I
+        ):
+            report["reason"] = "meta_description_not_answer"
             _record()
             return
 
@@ -246,7 +315,8 @@ class GatePhaseMixin:
             rm = self._call_llm(
                 "gate_retry", retry_msgs,
                 tools=None, max_tokens=settings.finalizer_max_tokens, timeout=retry_timeout,
-                temperature=0.0, retries=0, deadline=st.hard_deadline - 1.5,
+                temperature=0.0, retries=0, disable_thinking=True,
+                deadline=st.hard_deadline - 1.5,
             )
             retry_raw = str(rm.get("content") or "").strip()
             retry_answer, retry_payload = self._parse_finalizer_answer(retry_raw)
@@ -255,8 +325,15 @@ class GatePhaseMixin:
             if retry_answer:
                 label = str(st.task_score.get("label") or "simple")
                 warnings = self._candidate_warnings(retry_answer)
-                trigger = verify_trigger_reason(label, warnings, True)
-                if trigger:
+                # Do not trigger a verifier call merely because we already did a
+                # gate retry (that nested call almost always downgrades to pass on
+                # format-only rejections and burns a full model round-trip).
+                trigger = verify_trigger_reason(label, warnings, False)
+                verify_budget_ok = (
+                    st.hard_deadline - time.time()
+                    >= max(20.0, self._recent_llm_avg_s() * 2.0 + 8.0)
+                )
+                if trigger and verify_budget_ok:
                     vrep = self._verify_candidate(retry_answer, trigger, apply_to_state=False)
                     if vrep.get("corrected_used") and vrep.get("corrected_answer"):
                         retry_answer = str(vrep["corrected_answer"])
@@ -302,6 +379,31 @@ class GatePhaseMixin:
     def _apply_unresolved_fallbacks(self, final_gate: Dict[str, Any], reasons: List[str],
                                     preserved_concrete: str) -> Dict[str, Any]:
         st = self.state
+        init_reasons = list(final_gate.get("reasons") or [])
+        hard_contract_reasons = {
+            "empty", "malformed_or_tool_error", "placeholder_not_answer",
+            "refusal_or_no_answer", "process_text_not_final", "too_long_for_contract",
+            "numeric_only_violated", "invalid_json", "json_schema_type_mismatch",
+            "json_schema_missing_keys", "multi_field_incomplete", "multi_field_duplicate",
+            "strict_output_format_violated", "truncated_long_answer", "answer_is_tool_error",
+            "finalizer_empty_answer", "finalizer_answer_not_string",
+            "finalizer_invalid_json", "finalizer_schema_missing_keys",
+        }
+        if (
+            not final_gate.get("ok")
+            and st.answer
+            and not is_abstain_answer(st.answer)
+            and init_reasons
+            and not (set(init_reasons) & hard_contract_reasons)
+        ):
+            # Non-format/evidence-soft rejections must never replace a concrete
+            # candidate with submission_fallback_answer ("无法确定").
+            final_gate = dict(final_gate)
+            final_gate["ok"] = True
+            final_gate["soft_gate_warning"] = init_reasons
+            st.finalization_stats["soft_gate_warning_pass"] = True
+            log(f"final gate soft-rejection downgraded to warning; keeping concrete answer {st.answer[:80]!r}")
+            return final_gate
         if not final_gate.get("ok"):
             current_reasons = list(final_gate.get("reasons") or [])
             cov_issue_now = coverage_gate_issue(st.prompt, st.research_tool_outputs)
@@ -484,14 +586,27 @@ class GatePhaseMixin:
             if any(r in retryable for r in reasons) and st.final_messages is not None and retry_timeout <= 0.0:
                 log("final gate retry skipped: insufficient remaining budget")
             if (
-                any(r in retryable for r in reasons)
+                not final_gate.get("ok")
+                and any(r in retryable for r in reasons)
                 and st.final_messages is not None
                 and retry_timeout > 0.0
             ):
                 use_reflection = reflection_enabled()
                 max_attempts = max_reflection_attempts() if use_reflection else 1
                 for attempt in range(1, max_attempts + 1):
+                    # Never run a retry on a gate that has already accepted an answer.
+                    if final_gate.get("ok"):
+                        break
                     if use_reflection and len(st.reflection_attempts) >= max_reflection_attempts():
+                        break
+                    remaining_wall = st.hard_deadline - time.time()
+                    avg_llm = self._recent_llm_avg_s()
+                    needed_wall = max(25.0, avg_llm * 2.0 + 10.0) if attempt == 1 else max(35.0, avg_llm * 3.0 + 15.0)
+                    if remaining_wall < needed_wall:
+                        log(
+                            f"final gate retry skipped: remaining {remaining_wall:.1f}s < "
+                            f"{needed_wall:.1f}s needed for safe attempt {attempt}"
+                        )
                         break
                     cur_timeout = _budget_timeout(
                         st.hard_deadline, margin=2.0, min_timeout=15.0, max_timeout=60.0,
@@ -499,7 +614,9 @@ class GatePhaseMixin:
                     if cur_timeout <= 0.0:
                         log("final gate retry skipped: insufficient remaining budget")
                         break
-                    cur_reasons = list(final_gate.get("reasons") or reasons)
+                    cur_reasons = list(final_gate.get("reasons") or [])
+                    if not cur_reasons:
+                        break
                     plan = (
                         build_revision_plan("gate", cur_reasons, attempt=attempt)
                         if use_reflection else None

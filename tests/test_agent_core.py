@@ -149,11 +149,12 @@ class AnswerGateTests(unittest.TestCase):
         self.assertFalse(validate_answer("I need to verify this before answering.", c)["ok"])
         self.assertFalse(validate_answer("公开报告没有单独披露这一金额。", c)["ok"])
 
-    def test_rejects_direct_answer_without_tool_when_tool_required(self):
+    def test_direct_answer_without_tool_when_tool_required_is_soft_warning(self):
         c = derive_output_contract("2024 年诺贝尔文学奖是谁？")
         res = validate_answer("韩江", c, needs_tool=True, tool_round_done=False)
-        self.assertFalse(res["ok"])
-        self.assertIn("no_verified_tool_round", res["reasons"])
+        self.assertTrue(res["ok"])
+        self.assertNotIn("no_verified_tool_round", res["reasons"])
+        self.assertIn("unverified_tool_round", res["warnings"])
 
     def test_accepts_supported_answer(self):
         c = derive_output_contract("2024 年诺贝尔文学奖是谁？")
@@ -2076,7 +2077,7 @@ class Round9BudgetSandboxTests(unittest.TestCase):
             source = dsh_tools.ToolExecutor.list_files.__code__.co_names
             self.assertNotIn("rglob", source)
 
-    def test_run_python_omitted_timeout_retries_once_at_120(self):
+    def test_run_python_omitted_timeout_does_not_auto_retry(self):
         with tempfile.TemporaryDirectory() as td, \
                 mock.patch.object(dsh_settings, "strict_sandbox", True):
             ex = dsh_tools.ToolExecutor(Path(td))
@@ -2090,10 +2091,12 @@ class Round9BudgetSandboxTests(unittest.TestCase):
 
             with mock.patch.object(dsh_sandbox, "run_subprocess_bounded", side_effect=fake_run):
                 out = ex.run_python({"code": "print('done')"})
-            self.assertEqual(calls, [30, 120])
-            self.assertIn("done", out)
+            self.assertEqual(calls, [45])
+            self.assertIn("timed out after 45s", out)
+            self.assertIn("NOT auto-retried", out)
+            self.assertNotIn("done", out)
 
-    def test_run_command_omitted_timeout_retries_once_at_120(self):
+    def test_run_command_omitted_timeout_does_not_auto_retry(self):
         with tempfile.TemporaryDirectory() as td, \
                 mock.patch.object(dsh_settings, "strict_sandbox", False):
             ex = dsh_tools.ToolExecutor(Path(td))
@@ -2107,8 +2110,10 @@ class Round9BudgetSandboxTests(unittest.TestCase):
 
             with mock.patch.object(dsh_sandbox, "run_subprocess_bounded", side_effect=fake_run):
                 out = ex.run_command({"command": "echo ok"})
-            self.assertEqual(calls, [30, 120])
-            self.assertIn("ok", out)
+            self.assertEqual(calls, [30])
+            self.assertIn("timed out after 30s", out)
+            self.assertIn("NOT auto-retried", out)
+            self.assertNotIn("ok\n", "\n" + out)
 
     def test_explicit_timeout_caps_at_120_and_message_is_consistent(self):
         with tempfile.TemporaryDirectory() as td, \

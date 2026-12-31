@@ -12,7 +12,7 @@ import re
 import time
 import xml.etree.ElementTree as ET
 import zipfile
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait as futures_wait
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -216,10 +216,15 @@ class FetchDownloader:
                     )
                 if r.status_code in (301, 302, 303, 307, 308):
                     location = r.headers.get("location") or ""
+                    status_code = r.status_code
                     r.close()
                     if not location:
-                        break
-                    if method == "POST" and r.status_code in (301, 302, 303):
+                        return {
+                            "status": status_code, "final_url": current,
+                            "content_type": "", "raw": b"",
+                            "error": f"redirect status {status_code} missing Location header",
+                        }
+                    if method == "POST" and status_code in (301, 302, 303):
                         method = "GET"
                         data = None
                     current = urljoin(current, location)
@@ -227,11 +232,30 @@ class FetchDownloader:
                 break
             if r is None:
                 return {"status": 0, "final_url": current, "content_type": "", "raw": b"", "error": "no response"}
+            if r.status_code in (301, 302, 303, 307, 308):
+                # Redirect loop exhausted all 6 hops and is still redirecting;
+                # never read/return the residual 3xx body as page/image content.
+                status_code = r.status_code
+                r.close()
+                return {
+                    "status": status_code, "final_url": current,
+                    "content_type": "", "raw": b"",
+                    "error": f"redirect limit exceeded (still HTTP {status_code} after 6 hops)",
+                }
             try:
                 chunks = []
                 total = 0
                 max_bytes = 12 * 1024 * 1024
+                # requests' read timeout only bounds gaps BETWEEN chunks; a server
+                # trickling bytes can otherwise keep a 6MB PDF downloading for minutes
+                # after the outer tool already reported timeout. Enforce a total wall
+                # deadline and close the response immediately when it is exceeded.
+                wall_deadline = time.time() + max(5.0, float(timeout))
                 for chunk in r.iter_content(64 * 1024):
+                    if time.time() > wall_deadline:
+                        raise requests.exceptions.Timeout(
+                            f"download timed out: exceeded total wall timeout {float(timeout):.1f}s"
+                        )
                     if not chunk:
                         continue
                     chunks.append(chunk)
@@ -253,14 +277,26 @@ class FetchDownloader:
             raise
 
     def save_download(self, url: str, raw: bytes, ext: str) -> str:
+        tmp_path: Optional[Path] = None
         try:
             self.downloads.mkdir(parents=True, exist_ok=True)
             path = self.downloads / safe_filename_from_url(url, ext)
-            path.write_bytes(raw)
+            # Atomic publish via .part so readers never observe half-written files.
+            tmp_path = path.with_name(f"{path.name}.{os.getpid()}.part")
+            tmp_path.write_bytes(raw)
+            os.replace(tmp_path, path)
+            tmp_path = None
             return str(path.relative_to(self.root)).replace("\\", "/")
         except Exception as exc:
             log(f"save download failed: {type(exc).__name__}: {exc}")
             return ""
+        finally:
+            if tmp_path is not None:
+                try:
+                    if tmp_path.exists():
+                        tmp_path.unlink()
+                except OSError:
+                    pass
 
 
 class FetchService:
@@ -321,15 +357,31 @@ class FetchService:
 
 
         if pending:
-            with ThreadPoolExecutor(max_workers=min(settings.max_search_queries, len(pending))) as ex:
+            ex = ThreadPoolExecutor(max_workers=min(settings.max_search_queries, len(pending)))
+            got: Dict[str, str] = {}
+            batch_timeout = max(
+                8.0,
+                settings.search_timeout_cjk_s + settings.search_fallback_timeout_s
+                + settings.search_timeout_s + 2.0,
+            )
+            try:
                 futs = {ex.submit(self._run_search_query, q, max_results): q for q in pending}
-                got: Dict[str, str] = {}
-                for fut in as_completed(futs):
-                    q, text = fut.result()
-                    got[q] = text
-                    self.providers.search_cache[q] = text
-                for q in pending:
-                    all_out_parts.append(got.get(q, f"Query: {q}\n(search failed)"))
+                try:
+                    for fut in as_completed(futs, timeout=batch_timeout):
+                        q = futs.get(fut, "")
+                        if not q:
+                            continue
+                        try:
+                            rq, text = fut.result()
+                            got[rq] = text
+                        except Exception as exc:
+                            log(f"search future failed: {type(exc).__name__}: {exc}")
+                except TimeoutError:
+                    log(f"search batch exceeded {batch_timeout:.1f}s; returning completed queries only")
+            finally:
+                ex.shutdown(wait=False, cancel_futures=True)
+            for q in pending:
+                all_out_parts.append(got.get(q, f"Query: {q}\n(search failed or timed out)"))
         return "\n\n".join(all_out_parts)[:12000]
 
     def _run_search_query(self, q: str, max_results: int, allow_degrade: bool = True) -> Tuple[str, str]:
@@ -950,16 +1002,29 @@ class FetchService:
         client_redirects: List[str], cache_key: Any,
     ) -> Optional[str]:
         """Handle HTTP errors / homepage login walls; return early output if any."""
-        status = resp["status"]
+        status = int(resp.get("status") or 0)
         final_url = resp["final_url"]
-        if status >= 400:
-            if status in (401, 403, 412, 429, 451):
-                self.net_policy.dead_hosts[host_key] = time.time() + settings.dead_host_cooldown_s
-            elif status >= 500:
-                self.net_policy.host_failure_counts[host_key] = self.net_policy.host_failure_counts.get(host_key, 0) + 1
-                if self.net_policy.host_failure_counts[host_key] >= 2:
+        if resp.get("error") or status < 200 or status >= 300:
+            err_note = str(resp.get("error") or "").strip()
+            if 300 <= status < 400:
+                # A single bad redirect chain must NOT mark the whole host dead:
+                # OSS/CDN domains host many unrelated attachments on the same domain.
+                out = (
+                    f"FETCH FAILED (unresolved redirect) for {url}: {err_note or f'HTTP {status}'}\n"
+                    "(redirect could not be followed to a 2xx resource; do NOT treat redirect/HTML bodies "
+                    "as ciphertext or images — use the exact attachment URL from THIS task prompt or an alternate source URL.)"
+                )
+            else:
+                if status in (401, 403, 412, 429, 451):
                     self.net_policy.dead_hosts[host_key] = time.time() + settings.dead_host_cooldown_s
-            out = f"HTTP {status} for {final_url}\n(blocked/not found; try another source or search result)"
+                elif status >= 500 or status == 0:
+                    self.net_policy.host_failure_counts[host_key] = self.net_policy.host_failure_counts.get(host_key, 0) + 1
+                    if self.net_policy.host_failure_counts[host_key] >= 2:
+                        self.net_policy.dead_hosts[host_key] = time.time() + settings.dead_host_cooldown_s
+                if err_note and status < 200:
+                    out = f"FETCH FAILED for {url}: {err_note} (HTTP {status})\n(do not treat as task content)"
+                else:
+                    out = f"HTTP {status} for {final_url}\n(blocked/not found; try another source or search result)"
             if client_redirects:
                 out += "\n(client redirect: " + " -> ".join(client_redirects) + ")"
             self.net_policy.fetch_cache[cache_key] = out
@@ -999,21 +1064,38 @@ class FetchService:
         is_image = ctype.startswith("image/") or low_url.split("?")[0].endswith(img_exts)
         try:
             if is_image:
-                ext = ".jpg" if "jpeg" in ctype else (".png" if "png" in ctype else (".webp" if "webp" in ctype else ".img"))
-                saved = self._save_download(final_url, raw, ext)
+                fmt_ext_map = {
+                    "JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp", "GIF": ".gif",
+                    "BMP": ".bmp", "TIFF": ".tiff",
+                }
+                ext = ""
                 dims = ""
                 try:
                     from PIL import Image  # type: ignore
-                    import io as _io
-                    with Image.open(_io.BytesIO(raw)) as im:
+                    with Image.open(io.BytesIO(raw)) as im:
+                        fmt = str(im.format or "").upper()
                         dims = f"{im.width}x{im.height}"
+                        im.verify()
+                    ext = fmt_ext_map.get(fmt) or (("." + fmt.lower()) if fmt else "")
                 except Exception as exc:
-                    log(f"_render_fetch_content: 忽略 {type(exc).__name__}: {exc}")
+                    log(f"_render_fetch_content: image decode check failed: {type(exc).__name__}")
+                    ext = ""
                 header += f"Content-Type: {ctype or 'image'}\n"
+                if not ext or not dims:
+                    # Never save an undecodable payload as an .img fake picture or
+                    # claim that an image was saved successfully.
+                    out = (
+                        header
+                        + "\nERROR: URL/Content-Type looked like an image, but the body is NOT a valid image "
+                        + f"({len(raw)} bytes; likely an HTML error/redirect page, anti-bot page, or expired signed URL). "
+                        + "Nothing was saved as an image. Do NOT treat this content as ciphertext or image data. "
+                        + "Re-copy the exact attachment URL from THIS task prompt (check it has not expired) or find another source."
+                    )
+                    return out[: max_chars + 1200]
+                saved = self._save_download(final_url, raw, ext)
                 if saved:
                     header += f"Saved: {saved}\n"
-                if dims:
-                    header += f"Image size: {dims}\n"
+                header += f"Image size: {dims}\n"
                 out = (
                     header
                     + "\n(Image binary saved, not shown as text. Inspect it with run_python: "
@@ -1022,12 +1104,15 @@ class FetchService:
                     + "or PIL/numpy pixel analysis for custom chart/curve checks.)"
                 )
             elif is_pdf:
+                looks_like_pdf = raw[:5] == b"%PDF-"
                 text = self._extract_pdf(raw)
                 saved = self._save_download(final_url, raw, ".pdf")
                 if saved:
                     header += f"Saved: {saved}\n"
+                if not looks_like_pdf:
+                    header += "(WARNING: response does not start with %PDF- magic bytes; likely an HTML error/redirect page, not a real PDF.)\n"
                 if not text.strip():
-                    out = header + "(PDF had no extractable text; it may be scanned.)"
+                    out = header + "(PDF had no extractable text; it may be scanned or invalid — verify Saved file starts with %PDF- before treating it as a document.)"
                 else:
                     out = header + "\n" + self._filter_focus(text, focus, max_chars)
             elif is_xlsx or is_zip:
@@ -1058,11 +1143,54 @@ class FetchService:
                 if saved:
                     header += f"Saved: {saved}\n"
                 out = header + "\n" + self._filter_focus(pretty, focus, max_chars)
+            elif not self._is_probably_text_payload(ctype, low_url, raw):
+                saved, bin_ext = self._save_binary_payload(final_url, ctype, raw)
+                header += f"Content-Type: {ctype or 'application/octet-stream'}\n"
+                if saved:
+                    header += f"Saved: {saved}\n"
+                header += (
+                    f"(kind=binary, raw bytes saved intact, {len(raw)} bytes; not decoded as text. "
+                    f"First {min(32, len(raw))} bytes hex: {raw[:32].hex()}\n"
+                    f"Read raw bytes in Python with: open({saved!r}, 'rb').read() — do NOT read as utf-8 text.)"
+                )
+                out = header
             else:
                 out = self._render_text_or_html(header, final_url, ctype, raw, focus, max_chars, host_key)
         except Exception as exc:
             out = header + f"(extract failed: {type(exc).__name__}: {str(exc)[:200]})"
         return out
+
+    @staticmethod
+    def _is_probably_text_payload(ctype: str, low_url: str, raw: bytes) -> bool:
+        """Distinguish text/structured payloads from raw binary attachments."""
+        ctype_l = (ctype or "").lower()
+        path_part = low_url.split("?", 1)[0].split("#", 1)[0]
+        _, ext = os.path.splitext(path_part)
+        if not raw:
+            return True
+        if any(tok in ctype_l for tok in ("octet-stream", "zip", "gzip", "compress", "x-rar", "x-7z", "x-tar", "pdf")):
+            return False
+        if ctype_l.startswith(("audio/", "video/", "font/")):
+            return False
+        if ext in (".bin", ".dat", ".enc", ".cipher", ".key", ".exe", ".dll", ".so", ".wasm", ".img"):
+            return False
+        if ext in (".txt", ".md", ".html", ".htm", ".py", ".js", ".css", ".csv", ".tsv", ".json", ".xml"):
+            return True
+        if ctype_l.startswith("text/") or any(tok in ctype_l for tok in ("json", "xml", "javascript", "x-www-form-urlencoded")) or "charset=" in ctype_l:
+            return True
+        sample = raw[:4096]
+        if b"\x00" in sample:
+            return False
+        ctrl = sum(1 for b in sample if b < 32 and b not in (9, 10, 11, 12, 13))
+        return (ctrl / max(1, len(sample))) <= 0.03
+
+    def _save_binary_payload(self, final_url: str, ctype: str, raw: bytes) -> Tuple[str, str]:
+        path_part = urlparse(final_url).path.lower()
+        _, ext = os.path.splitext(path_part)
+        safe_binary_exts = {".bin", ".img", ".dat", ".enc", ".cipher", ".key", ".raw"}
+        chosen_ext = ext if ext in safe_binary_exts else ".bin"
+        saved = self._save_download(final_url, raw, chosen_ext)
+        return saved, chosen_ext
 
     def _render_text_or_html(
         self, header: str, final_url: str, ctype: str, raw: bytes,
@@ -1228,12 +1356,33 @@ class FetchService:
         # Novelty is judged against URLs printed by earlier tool results, so
         # hand-typed subdomains can be flagged before they waste a whole batch.
         novel = [not self.is_seen_url(u) for u in urls]
-        with ThreadPoolExecutor(max_workers=min(8, len(urls))) as ex:
+        ex = ThreadPoolExecutor(max_workers=min(8, len(urls)))
+        parts: List[str] = [""] * len(urls)
+        try:
+            batch_budget = max(0.5, min(40.0, float(os.environ.get("HB_FETCH_BATCH_BUDGET_S", "22") or "22")))
+        except ValueError:
+            batch_budget = 22.0
+        try:
             if post_data is None and not headers:
                 futs = [ex.submit(self.fetch_one, u, focus, max_chars) for u in urls]
             else:
                 futs = [ex.submit(self.fetch_one, u, focus, max_chars, post_data, headers) for u in urls]
-            parts = [f.result() for f in futs]
+            done_futs, pending_futs = futures_wait(futs, timeout=batch_budget)
+            for i, f in enumerate(futs):
+                if f in done_futs:
+                    try:
+                        parts[i] = str(f.result() or "")
+                    except Exception as exc:
+                        parts[i] = f"FETCH FAILED (error for {urls[i]}): {type(exc).__name__}: {str(exc)[:160]}"
+                else:
+                    parts[i] = (
+                        f"FETCH FAILED (batch wall timeout after {batch_budget:.0f}s for {urls[i]}); "
+                        "do not immediately retry the same URL in a batch"
+                    )
+            for f in pending_futs:
+                f.cancel()
+        finally:
+            ex.shutdown(wait=False, cancel_futures=True)
         receipts = [_parse_fetch_receipt(part, u) for part, u in zip(parts, urls)]
         ok_count = sum(1 for r in receipts if r["ok"])
         failed_count = len(receipts) - ok_count
@@ -1541,8 +1690,25 @@ class FetchService:
                 break
             batch = queue[cursor:cursor + wave_size]
             cursor += wave_size
-            with ThreadPoolExecutor(max_workers=min(6, len(batch))) as ex:
-                fetched = list(ex.map(lambda p: self._crawl_fetch_page(p, deadline), batch))
+            ex = ThreadPoolExecutor(max_workers=min(6, len(batch)))
+            try:
+                futs = [ex.submit(self._crawl_fetch_page, p, deadline) for p in batch]
+                wave_timeout = max(1.0, min(26.0, deadline - time.time() + 2.0))
+                done_futs, _pending_futs = futures_wait(futs, timeout=wave_timeout)
+                fetched = []
+                for p, f in zip(batch, futs):
+                    if f in done_futs:
+                        try:
+                            fetched.append(f.result())
+                            continue
+                        except Exception:
+                            pass
+                    fetched.append({
+                        "status": 0, "final_url": p, "content_type": "", "raw": b"",
+                        "error": "crawl wave deadline exceeded",
+                    })
+            finally:
+                ex.shutdown(wait=False, cancel_futures=True)
             wave_priority, wave_normal = self._crawl_process_wave(
                 batch, fetched, state, crawl_dir, start_host, same_domain,
                 url_pattern, skip_ext, max_pages,

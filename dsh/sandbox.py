@@ -16,7 +16,7 @@ import threading
 import time
 import tokenize
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from .config import settings, _probe_local_tool_status, log
 from .net import decode_bytes
@@ -390,23 +390,64 @@ exec(compile(_hb_src, "<run_python>", "exec"), {"__name__": "__main__", "__file_
 '''
 
 
-def _workspace_python_import_violation(root: Path) -> Optional[str]:
-    """Return a workspace .py file importing a forbidden module, else None.
+def _imported_module_roots(code: str) -> Set[str]:
+    """Top-level module names imported by the submitted snippet (incl. __import__)."""
+    roots: Set[str] = set()
+    try:
+        tree = ast.parse(str(code or ""))
+    except SyntaxError:
+        return roots
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name:
+                    roots.add(alias.name.split(".", 1)[0])
+        elif isinstance(node, ast.ImportFrom):
+            if node.module and not node.level:
+                roots.add(node.module.split(".", 1)[0])
+        elif isinstance(node, ast.Call) and node.args:
+            fname = ""
+            if isinstance(node.func, ast.Name):
+                fname = node.func.id
+            elif isinstance(node.func, ast.Attribute):
+                fname = node.func.attr
+            if fname in ("__import__", "import_module") and isinstance(node.args[0], ast.Constant) \
+                    and isinstance(node.args[0].value, str):
+                roots.add(str(node.args[0].value).split(".", 1)[0])
+    return roots
 
-    Scan at most 50 .py files (each at most 200 KB).  This closes the bypass
-    where submitted code only says ``import local_helper`` while the helper
-    file itself imports requests/socket/subprocess.
+
+def _workspace_python_import_violation(
+    root: Path, only_modules: Optional[Set[str]] = None,
+) -> Optional[str]:
+    """Return an imported local .py module violating sandbox imports, else None.
+
+    When ``only_modules`` is given, only local modules whose top-level package/module
+    matches names actually imported by the current snippet are inspected. Online the
+    runner reuses one cwd across tasks: an unrelated leftover helper.py from task 3
+    must not disable run_python for task 19. Modules actually imported still get
+    scanned here AND enforced at runtime by the audit hook (socket/subprocess).
     """
     root_path = str(Path(root).resolve())
     scanned = 0
     for dirpath, dirnames, filenames in os.walk(root_path, topdown=True, followlinks=False):
-        dirnames.sort()
+        dirnames[:] = sorted(
+            d for d in dirnames if d not in ("__pycache__", ".git") and not d.startswith(".hb_")
+        )
         for name in sorted(filenames):
             if not name.lower().endswith(".py"):
                 continue
+            full = os.path.join(dirpath, name)
+            rel = os.path.relpath(full, root_path).replace("\\", "/")
+            if only_modules is not None:
+                mod_path = rel[:-3]
+                if mod_path.endswith("/__init__"):
+                    mod_path = mod_path[:-9]
+                top_module = mod_path.split("/", 1)[0]
+                if top_module not in only_modules and mod_path.replace("/", ".") not in only_modules:
+                    continue
             if scanned >= settings.local_py_scan_max_files:
                 return None
-            full = os.path.join(dirpath, name)
             try:
                 if not os.path.isfile(full):
                     continue
@@ -422,10 +463,6 @@ def _workspace_python_import_violation(root: Path) -> Optional[str]:
             if not violation and _python_dynamic_violation(source):
                 violation = "dynamic processes/network/ctypes usage"
             if violation:
-                try:
-                    rel = os.path.relpath(full, root_path).replace("\\", "/")
-                except ValueError:
-                    rel = name
                 return f"{rel} imports forbidden module {violation}"
     return None
 
@@ -434,6 +471,21 @@ class Sandbox:
 
     def __init__(self, owner: Any) -> None:
         self.owner = owner
+        self.hard_deadline: float = 0.0
+
+    def _budgeted_timeout(self, requested: int) -> Optional[int]:
+        """Clamp one-shot tool timeout to the remaining task hard deadline.
+
+        Returns None when remaining wall time is too short to run code safely
+        and still reserve >=10s for finalization and answer submission.
+        """
+        cap = settings.max_tool_timeout_seconds
+        if self.hard_deadline and self.hard_deadline > 0:
+            rem = self.hard_deadline - time.time()
+            if rem < 14.0:
+                return None
+            cap = min(cap, max(5, int(rem - 10.0)))
+        return max(1, min(cap, int(requested)))
 
     def _python_env(self) -> Dict[str, str]:
         env = dict(os.environ)
@@ -550,7 +602,9 @@ class Sandbox:
                 code, re.I,
             ):
                 return "ERROR: strict sandbox blocks network/subprocess/external-path code; use workspace files and stdlib computation only."
-            local_violation = _workspace_python_import_violation(self.owner.root)
+            local_violation = _workspace_python_import_violation(
+                self.owner.root, only_modules=_imported_module_roots(code)
+            )
             if local_violation:
                 return (
                     "ERROR: strict sandbox blocks workspace Python files that import network/process "
@@ -565,18 +619,25 @@ class Sandbox:
                 if not self.owner._path_within_root(match.group(1)):
                     return "ERROR: strict sandbox blocks external absolute paths in code."
         timeout_raw = args.get("timeout")
-        timeout_explicit = timeout_raw not in (None, "")
         try:
-            timeout = int(timeout_raw if timeout_raw is not None else 30)
+            timeout = int(timeout_raw if timeout_raw is not None else 45)
         except Exception:
-            timeout = 30
-        timeout = max(1, min(settings.max_tool_timeout_seconds, timeout))
+            timeout = 45
+        timeout = self._budgeted_timeout(timeout)
+        if timeout is None:
+            return (
+                "ERROR: insufficient remaining task budget (<14s) to run Python safely; "
+                "submit your best verified answer from existing evidence now instead of starting new code."
+            )
         env = self._python_env()
         code_file: Optional[str] = None
         if settings.strict_sandbox:
             try:
+                # Keep transient script files outside task cwd so `os.walk('.')`
+                # does not surface vanishing .hb_run_*.py files to the model.
+                # Strict runtime runner already whitelists tempfile.gettempdir().
                 fd, code_file = tempfile.mkstemp(
-                    prefix=".hb_run_", suffix=".py", dir=str(self.owner.root)
+                    prefix=".hb_run_", suffix=".py"
                 )
                 os.close(fd)
                 with open(code_file, "w", encoding="utf-8", newline="\n") as fh:
@@ -589,35 +650,22 @@ class Sandbox:
                         pass
                 return f"ERROR: {type(exc).__name__}: {str(exc)[:200]}"
         try:
-            attempts = [timeout]
-            if not timeout_explicit and timeout < settings.max_tool_timeout_seconds:
-                attempts.append(settings.max_tool_timeout_seconds)
-            rc = 1
-            stdout_raw = b""
-            stderr_raw = b""
-            for attempt_idx, attempt_timeout in enumerate(attempts):
-                cmd = (
-                    [sys.executable, "-S", "-c", _STRICT_SANDBOX_RUNTIME_RUNNER, code_file, str(self.owner.root)]
-                    if code_file is not None else [sys.executable, "-S", "-c", code]
+            cmd = (
+                [sys.executable, "-S", "-c", _STRICT_SANDBOX_RUNTIME_RUNNER, code_file, str(self.owner.root)]
+                if code_file is not None else [sys.executable, "-S", "-c", code]
+            )
+            try:
+                rc, stdout_raw, stderr_raw = run_subprocess_bounded(
+                    cmd, cwd=str(self.owner.root), env=env, timeout=timeout,
                 )
-                try:
-                    rc, stdout_raw, stderr_raw = run_subprocess_bounded(
-                        cmd, cwd=str(self.owner.root), env=env, timeout=attempt_timeout,
-                    )
-                    break
-                except subprocess.TimeoutExpired:
-                    if attempt_idx == len(attempts) - 1:
-                        return (
-                            f"ERROR: Python execution timed out after {attempt_timeout}s "
-                            f"(max allowed timeout is {settings.max_tool_timeout_seconds}s). "
-                            "Split heavy work into smaller chunks and persist progress to a workspace "
-                            "file so the next call resumes; pass timeout explicitly only when needed "
-                            "(up to 120s)."
-                        )
-                    log(
-                        f"run_python auto-retry: omitted timeout {attempt_timeout}s timed out; "
-                        f"rerunning same code with timeout={attempts[-1]}s"
-                    )
+            except subprocess.TimeoutExpired:
+                return (
+                    f"ERROR: Python execution timed out after {timeout}s "
+                    f"(single attempt; NOT auto-retried; max allowed timeout is {settings.max_tool_timeout_seconds}s). "
+                    "Optimize the algorithm or narrow the search range, run a 1-2s pilot first to "
+                    "measure iterations/sec, persist partial progress to a workspace file and resume "
+                    "in later calls, or pass a smaller explicit timeout."
+                )
             out = decode_bytes(stdout_raw, "utf-8")
             err = decode_bytes(stderr_raw, "utf-8")
             if settings.strict_sandbox and "strict sandbox runtime blocked event:" in err:
@@ -654,12 +702,15 @@ class Sandbox:
         timeout_raw = args.get("timeout")
         timeout_explicit = timeout_raw not in (None, "")
         try:
-            _cmd_timeout = max(
-                1, min(settings.max_tool_timeout_seconds,
-                       int(timeout_raw if timeout_raw is not None else 30))
-            )
+            _req_timeout = int(timeout_raw if timeout_raw is not None else 30)
         except Exception:
-            _cmd_timeout = 30
+            _req_timeout = 30
+        _cmd_timeout = self._budgeted_timeout(_req_timeout)
+        if _cmd_timeout is None:
+            return (
+                "ERROR: insufficient remaining task budget (<14s) to run commands safely; "
+                "submit your best verified answer from existing evidence now."
+            )
         routed = self._route_python_command(cmd, _cmd_timeout if timeout_explicit else None)
         if routed is not None:
             return routed
@@ -694,31 +745,17 @@ class Sandbox:
         timeout = _cmd_timeout
         try:
             env = self._python_env()
-            attempts = [timeout]
-            if not timeout_explicit and timeout < settings.max_tool_timeout_seconds:
-                attempts.append(settings.max_tool_timeout_seconds)
-            rc = 1
-            stdout_raw = b""
-            stderr_raw = b""
-            for attempt_idx, attempt_timeout in enumerate(attempts):
-                try:
-                    rc, stdout_raw, stderr_raw = run_subprocess_bounded(
-                        cmd, shell=True, cwd=str(self.owner.root), env=env, timeout=attempt_timeout,
-                    )
-                    break
-                except subprocess.TimeoutExpired:
-                    if attempt_idx == len(attempts) - 1:
-                        return (
-                            f"ERROR: command timed out after {attempt_timeout}s "
-                            f"(max allowed timeout is {settings.max_tool_timeout_seconds}s). "
-                            "Split the work into smaller chunks and persist progress to a workspace "
-                            "file so the next command resumes; pass timeout explicitly only when "
-                            "needed (up to 120s)."
-                        )
-                    log(
-                        f"run_command auto-retry: omitted timeout {attempt_timeout}s timed out; "
-                        f"rerunning same command with timeout={attempts[-1]}s"
-                    )
+            try:
+                rc, stdout_raw, stderr_raw = run_subprocess_bounded(
+                    cmd, shell=True, cwd=str(self.owner.root), env=env, timeout=timeout,
+                )
+            except subprocess.TimeoutExpired:
+                return (
+                    f"ERROR: command timed out after {timeout}s "
+                    f"(single attempt; NOT auto-retried; max allowed timeout is {settings.max_tool_timeout_seconds}s). "
+                    "Split the work into smaller chunks and persist progress to a workspace file "
+                    "so the next command resumes; pass an explicit timeout only when needed."
+                )
             out = decode_bytes(stdout_raw, "utf-8")
             err = decode_bytes(stderr_raw, "utf-8")
             combined = out

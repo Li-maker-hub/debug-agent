@@ -11,6 +11,16 @@ from typing import Any, Dict, List, Tuple
 from .config import settings
 
 
+def _is_internal_file_name(name: str) -> bool:
+    n = str(name or "")
+    return (
+        n in settings.harness_internal_files
+        or n == Path(settings.trace_name).name
+        or n.startswith(".hb_run_")
+        or n.endswith(".part")
+    )
+
+
 class PatchError(ValueError):
     """Raised when a patch cannot be applied cleanly; nothing is written."""
 
@@ -182,7 +192,7 @@ class Workspace:
             return "ERROR: path required."
         try:
             target = self._resolve_path(path)
-            if target.name in settings.harness_internal_files:
+            if _is_internal_file_name(target.name):
                 return f"ERROR: not a task input: {path}"
             if not target.is_file():
                 return f"ERROR: no such file: {path}"
@@ -241,7 +251,7 @@ class Workspace:
             try:
                 with os.scandir(dirpath) as scan:
                     entries = sorted(
-                        (e for e in scan if e.is_file() and e.name not in settings.harness_internal_files),
+                        (e for e in scan if e.is_file() and not _is_internal_file_name(e.name)),
                         key=lambda e: e.name,
                     )
             except OSError:
@@ -253,7 +263,8 @@ class Workspace:
                     break
                 scanned += 1
                 try:
-                    size = entry.stat().st_size
+                    est = entry.stat()
+                    size = est.st_size
                 except OSError:
                     continue
                 if len(rows) < settings.list_files_show_limit:
@@ -261,7 +272,11 @@ class Workspace:
                         rel = os.path.relpath(entry.path, base_str).replace("\\", "/")
                     except ValueError:
                         rel = entry.path
-                    rows.append(f"{rel} ({size} bytes)")
+                    label = f"{rel} ({size} bytes)"
+                    start_ts = getattr(self.owner, "task_start_time", None)
+                    if start_ts is not None and est.st_mtime < (start_ts - 2.0):
+                        label += " [leftover from earlier task - do NOT use unless task explicitly references it]"
+                    rows.append(label)
                 else:
                     truncated = True
                 if scanned >= settings.list_files_max_scan:

@@ -110,7 +110,7 @@ class FinalizePhaseMixin:
             if not str(candidate or "").strip():
                 reasons.append("empty")
             if st.needs_tool_round and not st.tool_round_done and not fallback_abstain:
-                reasons.append("no_verified_tool_round")
+                initial_warnings.append("unverified_tool_round")
             contract = st.contract
             if contract.numeric_only and candidate and not is_numeric_like(candidate):
                 if not (arrow_format_required and is_arrow_numeric_like(candidate)):
@@ -516,17 +516,23 @@ class FinalizePhaseMixin:
         final_messages.append({"role": "user", "content": final_prompt})
         st.final_messages = final_messages
         raw_answer, first_finalizer_msg = self._call_first_finalizer(final_messages, final_timeout)
-        if not raw_answer and str(first_finalizer_msg.get("finish_reason") or "") == "length":
-            raw_answer = self._retry_length_finalizer()
         computed_candidate = ""
+        if not raw_answer and str(first_finalizer_msg.get("finish_reason") or "") == "length":
+            if st.hard_deadline - time.time() >= 25.0:
+                raw_answer = self._retry_length_finalizer()
         if not raw_answer:
             computed_candidate = extract_research_computed_candidate(
                 st.research_tool_outputs, st.prompt, st.contract,
             )
             if computed_candidate:
                 log(f"finalizer tool-backed candidate={computed_candidate[:160]!r}")
-        if not raw_answer:
+        # Issue at most ONE extra compact finalizer call (and only when enough
+        # wall time remains), so end-of-budget finalization cannot chain many
+        # slow requests that stay pending/unsettled on the model gateway.
+        if not raw_answer and st.hard_deadline - time.time() >= 20.0:
             raw_answer = self._call_compact_finalizer(finalizer_base, final_prompt)
+        else:
+            raw_answer = raw_answer or ""
         if computed_candidate:
             if not st.answer:
                 cand_gate = self._submit_gate(computed_candidate)

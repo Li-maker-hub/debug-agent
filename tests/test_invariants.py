@@ -115,8 +115,8 @@ class StdoutEnvelopeInvariantTests(unittest.TestCase):
                 ), mock.patch.object(dsh_loop, "run_agent", side_effect=RuntimeError("boom")), \
                         mock.patch.object(sys, "stdout", out), mock.patch.object(sys, "stderr", err):
                     rc = agent.main()
-                trace_file = Path(td) / "agent_trace.jsonl"
-                self.assertTrue(trace_file.exists())
+                # Trace must NOT pollute task cwd; envelope's trace path is authoritative.
+                self.assertFalse((Path(td) / "agent_trace.jsonl").exists())
             finally:
                 os.chdir(old)
         self.assertEqual(rc, 0)
@@ -126,6 +126,12 @@ class StdoutEnvelopeInvariantTests(unittest.TestCase):
         self.assertEqual(lines[2], "</hb_result>")
         data = json.loads(lines[1])
         self.assertEqual(set(data.keys()), {"answer", "outputs", "trace"})
+        trace_file = Path(data["trace"])
+        self.assertTrue(trace_file.is_absolute() and trace_file.is_file())
+        try:
+            trace_file.unlink(missing_ok=True)
+        except OSError:
+            pass
         self.assertIn("FATAL", err.getvalue())
         self.assertIn("submission_gate_failed", err.getvalue())
 

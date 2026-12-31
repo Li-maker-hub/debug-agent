@@ -229,7 +229,9 @@ def validate_answer(
             # (book titles, key:value payloads) is never flagged.
             warnings.append("label_prefix_violation")
     if needs_tool and not tool_round_done and not fallback_abstain:
-        reasons.append("no_verified_tool_round")
+        # Soft warning only: failing to run a tool must never override or discard
+        # a concrete candidate answer the model already produced.
+        warnings.append("unverified_tool_round")
     if needs_tool and tool_round_done and evidence_count == 0 and not honest_uncertain:
         reasons.append("no_evidence_support")
     # Evidence relevance (only when the caller supplies evidence text and an

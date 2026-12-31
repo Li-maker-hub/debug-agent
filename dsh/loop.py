@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -36,9 +37,14 @@ from .plan_verify import (
     parse_judge_choice,
     resolve_sample_count,
 )
-from .skills import SKILL_REGISTRY, _has_visual_attachment, skills_prompt_block
+from .skills import (
+    SKILL_REGISTRY,
+    _has_visual_attachment,
+    attachment_prompt_block,
+    skills_prompt_block,
+)
 from .tools import TOOLS, ToolExecutor
-from .trace import TraceWriter
+from .trace import TraceWriter, make_external_trace_path
 
 from .state import RunState as RunState
 from .phases.plan import PlanPhaseMixin
@@ -60,7 +66,7 @@ class AgentLoop(PlanPhaseMixin, ResearchPhaseMixin, VerifyPhaseMixin, FinalizePh
 
     def __init__(self, base_url: str, key: str, prompt: str) -> None:
         root = Path.cwd().resolve()
-        trace_path = (root / settings.trace_name).resolve()
+        trace_path = make_external_trace_path(settings.trace_name)
         trace = TraceWriter(trace_path)
         executor = ToolExecutor(root)
         self.base_url = base_url
@@ -74,6 +80,7 @@ class AgentLoop(PlanPhaseMixin, ResearchPhaseMixin, VerifyPhaseMixin, FinalizePh
             trace=trace,
             executor=executor,
         )
+        self._initial_file_snapshot: Dict[str, Tuple[int, int]] = _snapshot_workspace_files(root)
 
 
     def prepare(self) -> None:
@@ -114,6 +121,30 @@ class AgentLoop(PlanPhaseMixin, ResearchPhaseMixin, VerifyPhaseMixin, FinalizePh
         st.base_system_prompt = SYSTEM_PROMPT.replace("{tool_probe}", _probe_local_tool_status())
         if st.skill_block:
             st.base_system_prompt += "\n\n" + st.skill_block
+        att_block = attachment_prompt_block(st.prompt)
+        if att_block:
+            st.base_system_prompt += "\n\n" + att_block
+        # Shared-cwd guard: runner reuses cwd across tasks. Warn (via pinned
+        # Constraints, which survive digest budget trimming) when downloads/
+        # already holds files from earlier runs so they are not mistaken for
+        # this task's inputs. Clean per-task directories see zero change.
+        try:
+            dl_dir = st.root / "downloads"
+            preexisting_dl = 0
+            if dl_dir.is_dir():
+                for _dp, _dn, _fn in os.walk(dl_dir):
+                    preexisting_dl += len(_fn)
+                    if preexisting_dl > 500:
+                        break
+            if preexisting_dl > 0:
+                note = (
+                    f"downloads/ already has {preexisting_dl}+ files from earlier runs; "
+                    "only use fresh web_fetch Saved: paths or prompt attachments for this task"
+                )
+                if note not in st.memory.constraints:
+                    st.memory.constraints.append(note)
+        except Exception as exc:
+            log(f"downloads preexisting scan skipped: {type(exc).__name__}")
         st.base_system_prompt += f"\nCurrent date: {st.today} (UTC+8)."
         system_prompt = st.base_system_prompt + "\n\n" + st.memory.digest(max_tokens=1300)
         log(f"output_contract={json.dumps(st.contract.to_dict(), ensure_ascii=False)}")
@@ -138,6 +169,8 @@ class AgentLoop(PlanPhaseMixin, ResearchPhaseMixin, VerifyPhaseMixin, FinalizePh
         time_bonus = float(st.model_routing.get("time_bonus_s") or 0.0)
         st.soft_deadline = settings.started + settings.soft_deadline_seconds + time_bonus
         st.hard_deadline = settings.started + settings.hard_deadline_seconds + time_bonus
+        if hasattr(st.executor, "sandbox"):
+            st.executor.sandbox.hard_deadline = st.hard_deadline
         try:
             self._resolve_output_contract()
             self._maybe_build_plan()
@@ -146,15 +179,53 @@ class AgentLoop(PlanPhaseMixin, ResearchPhaseMixin, VerifyPhaseMixin, FinalizePh
                     break
             self._finalize()
         finally:
+            # Bound browser/resource cleanup so a stuck Playwright driver cannot
+            # hold up submission past the hard deadline (daemon thread).
             try:
-                st.executor.close()
+                from .sandbox import run_with_hard_timeout
+                run_with_hard_timeout(st.executor.close, 4.0, "executor close")
             except Exception:
                 pass
-            st.trace.close()
+            try:
+                st.trace.close()
+            except Exception:
+                pass
+        self._publish_final_trace()
         if write_debug:
             self._copy_debug_artifacts()
         outputs = self._collect_outputs()
         return st.answer, outputs, st.trace_path, st.gate_report
+
+
+    def _publish_final_trace(self) -> None:
+        """Publish completed client trace into task root AFTER the model is done.
+
+        During execution the trace lives outside cwd so `run_python` cannot read
+        its own live conversation. After `trace.close()` the model never runs
+        tools again, so copying it into `root / <trace_name>` is safe and keeps
+        local harness workspace-containment checks and `<hb_result>.trace` happy.
+        """
+        st = self.state
+        safe_name = Path(settings.trace_name or "agent_trace.jsonl").name
+        try:
+            src = Path(st.trace_path)
+            dst = (st.root / safe_name).resolve()
+            if src.resolve() != dst and src.is_file():
+                tmp_dst = dst.with_name(f".{dst.name}.{os.getpid()}.tmp")
+                tmp_dst.write_bytes(src.read_bytes())
+                os.replace(tmp_dst, dst)
+            st.trace_path = dst
+            # Publish phase telemetry events alongside trace after run ends so
+            # local harnesses reading Path(trace).with_name('agent_events.jsonl')
+            # still see them (events_path lived outside cwd during execution).
+            events_src = Path(st.trace.events_path)
+            events_dst = (st.root / "agent_events.jsonl").resolve()
+            if events_src.resolve() != events_dst and events_src.is_file():
+                tmp_ev = events_dst.with_name(f".{events_dst.name}.{os.getpid()}.tmp")
+                tmp_ev.write_bytes(events_src.read_bytes())
+                os.replace(tmp_ev, events_dst)
+        except Exception as exc:
+            log(f"publish final trace failed: {type(exc).__name__}: {str(exc)[:120]}")
 
 
     def _copy_debug_artifacts(self) -> None:
@@ -224,18 +295,151 @@ class AgentLoop(PlanPhaseMixin, ResearchPhaseMixin, VerifyPhaseMixin, FinalizePh
 
 
     def _collect_outputs(self) -> List[Dict[str, str]]:
+        """Collect deliverable files per official contract: path + short summary.
+
+        Includes files written via write_file/apply_patch AND files created or
+        modified by run_python/run_command since task start (baseline snapshot diff).
+        Excludes trace/internal files, raw download cache and temp files; caps at
+        50 files and 10 MiB raw total so runner upload constraints (100 files /
+        12 MiB) are never exceeded.
+        """
         st = self.state
+        initial = getattr(self, "_initial_file_snapshot", None)
+        if initial is None:
+            initial = _snapshot_workspace_files(st.root)
+        answer_text = str(st.answer or "")
+
+        explicit: List[str] = []
+        seen = set()
+
+        def _add_rel(raw_rel: str, allow_downloads: bool = False) -> None:
+            try:
+                p = Path(raw_rel)
+                target = p.resolve() if p.is_absolute() else (st.root / p).resolve()
+                target.relative_to(st.root)
+            except Exception:
+                return
+            rel = target.relative_to(st.root).as_posix()
+            if rel in seen or _is_excluded_output(rel, allow_downloads=allow_downloads):
+                return
+            if not allow_downloads and rel.split("/", 1)[0] == "downloads":
+                base_name = rel.rsplit("/", 1)[-1]
+                if len(base_name) < 6 or base_name not in answer_text:
+                    return
+            if not target.is_file():
+                return
+            seen.add(rel)
+            explicit.append(rel)
+
+        for rel in st.executor.written_files or []:
+            _add_rel(str(rel), allow_downloads=True)
+
+        changed: List[Tuple[float, str]] = []
+        try:
+            current = _snapshot_workspace_files(st.root)
+        except Exception:
+            current = {}
+        for rel, meta in current.items():
+            if rel in seen:
+                continue
+            prev = initial.get(rel)
+            if prev is None or prev != meta:
+                changed.append((float(meta[0]), rel))
+        changed.sort(key=lambda x: x[0], reverse=True)
+        for _, rel in changed:
+            _add_rel(rel, allow_downloads=False)
+
         outputs: List[Dict[str, str]] = []
-        for rel in st.executor.written_files[:12]:
+        total_bytes = 0
+        max_total = 10 * 1024 * 1024
+        for rel in explicit[:50]:
             target = (st.root / rel).resolve()
             try:
-                if target.is_file():
-                    text = target.read_text(encoding="utf-8", errors="replace")
-                    content = text[:8000] + ("\n...[truncated]" if len(text) > 8000 else "")
-                    outputs.append({"path": rel, "content": content or "empty file"})
-            except Exception:
+                size = int(target.stat().st_size)
+                if total_bytes + size > max_total:
+                    continue
+                desc = _describe_output_file(target, rel, size)
+                outputs.append({"path": rel, "content": desc})
+                total_bytes += size
+            except Exception as exc:
+                log(f"_collect_outputs skip {rel}: {type(exc).__name__}")
                 continue
         return outputs
+
+
+_SKIP_OUTPUT_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", ".mypy_cache", ".pytest_cache"}
+
+
+def _snapshot_workspace_files(root: Path) -> Dict[str, Tuple[int, int]]:
+    """Map relative posix path -> (mtime_ns, size) with a bounded walk."""
+    snap: Dict[str, Tuple[int, int]] = {}
+    root_str = str(root)
+    for dirpath, dirnames, filenames in os.walk(root_str, topdown=True, followlinks=False):
+        dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_OUTPUT_DIRS)
+        for fn in filenames:
+            if len(snap) >= 5000:
+                return snap
+            full = os.path.join(dirpath, fn)
+            try:
+                stt = os.stat(full, follow_symlinks=False)
+            except OSError:
+                continue
+            try:
+                rel = os.path.relpath(full, root_str).replace("\\", "/")
+            except ValueError:
+                continue
+            snap[rel] = (int(stt.st_mtime_ns), int(stt.st_size))
+    return snap
+
+
+def _is_excluded_output(rel: str, allow_downloads: bool = False) -> bool:
+    parts = rel.split("/")
+    name = parts[-1]
+    if any(part in _SKIP_OUTPUT_DIRS for part in parts):
+        return True
+    if name in settings.harness_internal_files or name == Path(settings.trace_name).name:
+        return True
+    if name.startswith(".hb_run_") or name.endswith(".part") or name.endswith(".tmp"):
+        return True
+    if not allow_downloads and name in ("agent_trace.jsonl", "agent_events.jsonl"):
+        return True
+    return False
+
+
+def _describe_output_file(target: Path, rel: str, size: int) -> str:
+    """Produce a short non-empty text summary (official 'content' contract)."""
+    ext = target.suffix.lower()
+    prefix = f"{rel}"
+    if ext in (".csv", ".tsv"):
+        try:
+            raw = target.read_bytes()[:2_000_000]
+            txt = raw.decode("utf-8-sig", errors="ignore")
+            n_lines = sum(1 for ln in txt.splitlines() if ln.strip())
+            rows = max(0, n_lines - 1)
+            return f"{prefix}: CSV/TSV table summary, about {rows} data rows, {size} bytes; see file for full data."
+        except Exception:
+            pass
+    if ext in (".txt", ".md", ".json", ".py", ".html", ".htm", ".xml", ".yaml", ".yml") or (size < 512 * 1024 and ext in ("", ".log")):
+        try:
+            txt = target.read_text(encoding="utf-8", errors="strict")
+            lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]
+            n_lines = len(lines)
+            preview = re.sub(r"\s+", " ", lines[0])[:120] if lines else ""
+            return f"{prefix}: text file ({n_lines} non-empty lines, {size} bytes). Starts with: {preview!r}"
+        except Exception:
+            pass
+    if ext in (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"):
+        try:
+            from PIL import Image  # type: ignore
+            with Image.open(target) as im:
+                return f"{prefix}: image file {im.width}x{im.height}, {size} bytes; full image is in the referenced file."
+        except Exception:
+            pass
+    if ext in (".xlsx", ".xlsm"):
+        return f"{prefix}: Excel spreadsheet result file ({size} bytes); full sheet data is in the referenced file."
+    if ext == ".pdf":
+        return f"{prefix}: PDF result document ({size} bytes); full pages are in the referenced file."
+    return f"{prefix}: result file generated during this task ({ext or 'binary'} format, {size} bytes); see the file content."
 
 
 def _sample_summary(index: int, loop: AgentLoop, elapsed_s: float) -> Dict[str, Any]:

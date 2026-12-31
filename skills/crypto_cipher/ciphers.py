@@ -1124,6 +1124,7 @@ try:
         playfair_decrypt, playfair_crack, hill_decrypt, adfgx_decrypt,
         keyboard_shift_decrypt, keyboard_shift_crack, solve_classical,
         analyze_blob, hill_bytes_crack, hill_bytes_decrypt,
+        verify_plaintext_candidate,
     )
 except Exception as _exc:  # pragma: no cover
     import sys as _sys

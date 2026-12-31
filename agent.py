@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -13,8 +15,8 @@ if _ROOT not in sys.path:
 
 from dsh import loop as dsh_loop  # noqa: E402
 from dsh import model as dsh_model  # noqa: E402
-from dsh.config import log, settings  # noqa: E402
-from dsh.trace import TraceWriter  # noqa: E402
+from dsh.config import log, redact_sensitive, settings  # noqa: E402
+from dsh.trace import TraceWriter, make_external_trace_path  # noqa: E402
 
 
 def main() -> int:
@@ -35,7 +37,7 @@ def main() -> int:
 
     answer = "Unable to determine."
     outputs: List[Dict[str, str]] = []
-    trace_path = Path.cwd().resolve() / settings.trace_name
+    trace_path = make_external_trace_path(settings.trace_name)
     gate_report: Dict[str, Any] = {
         "ok": False, "reasons": [], "warnings": [], "submission_blocked": True,
     }
@@ -44,7 +46,7 @@ def main() -> int:
     except Exception as exc:
         log(f"FATAL: {type(exc).__name__}: {dsh_model.sanitize_error(str(exc), key)}")
         try:
-            trace_path = Path.cwd().resolve() / settings.trace_name
+            trace_path = make_external_trace_path(settings.trace_name)
             if not trace_path.exists():
                 trace = TraceWriter(trace_path)
                 trace.add("user", content=prompt[:8000])
@@ -53,9 +55,19 @@ def main() -> int:
         except Exception as exc:
             log(f"main: 忽略 {type(exc).__name__}: {exc}")
 
+    safe_answer = redact_sensitive(str(answer or "Unable to determine."), key).strip() or "Unable to determine."
+    safe_outputs: List[Any] = []
+    for item in outputs or []:
+        if isinstance(item, dict):
+            safe_outputs.append({
+                k: (redact_sensitive(v, key) if isinstance(v, str) and k != "path" else v)
+                for k, v in item.items()
+            })
+        else:
+            safe_outputs.append(item)
     result: Dict[str, Any] = {
-        "answer": str(answer or "Unable to determine.").strip() or "Unable to determine.",
-        "outputs": outputs,
+        "answer": safe_answer,
+        "outputs": safe_outputs,
         "trace": str(trace_path.resolve()),
     }
     # The runner protocol allows exactly these three fields in <hb_result>.
@@ -74,6 +86,9 @@ def main() -> int:
         }
     if error_info is not None:
         log("submission status: " + json.dumps(error_info, ensure_ascii=False))
+    # Give the model gateway a brief window to finish asynchronous token-usage
+    # accounting before the runner uploads the answer immediately on exit.
+    time.sleep(4.0)
     print(settings.hb_open)
     print(json.dumps(result, ensure_ascii=False))
     print(settings.hb_close)
@@ -82,4 +97,16 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    _rc = main()
+    # A timed-out tool can leave non-daemon ThreadPoolExecutor workers running in
+    # background daemon threads; Python's exit hooks would otherwise join them and
+    # cause the runner to record a timeout even after <hb_result> was printed.
+    # Keep main() returning normally for in-process callers/tests, and hard-exit
+    # only for the real CLI process once stdout/stderr are flushed.
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    finally:
+        if os.environ.get("HB_NO_HARD_EXIT", "").strip() not in ("1", "true", "yes"):
+            os._exit(_rc)
+    raise SystemExit(_rc)

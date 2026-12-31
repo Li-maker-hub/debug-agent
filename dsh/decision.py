@@ -107,4 +107,15 @@ class DecisionRecorder:
                 "max_web_rounds": max(1, min(settings.max_web_rounds, settings.simple_max_web_rounds)),
                 "max_playbooks": settings.simple_max_playbooks,
             }
+        # Short English retrieval / document questions are often scored as
+        # "simple" purely by prompt length yet need multi-hop search + index
+        # page + PDF/link fetching. Give them a moderate round floor while
+        # keeping soft/hard deadline brakes in charge of wall time.
+        if label == "simple" and re.search(
+            r"(?i)(pdf|https?://|网页|网站|官网|附件|文档|报告|档案|文献|搜索|检索|查询|查找|是谁|哪位|哪一年|"
+            r"\bwho\b|\bwhich\b|\bwhere\b|\bwhen\b|\barchive\b|\breport\b|\bwebsite\b|\bbulletin\b)",
+            p,
+        ):
+            budgets["max_rounds"] = max(budgets["max_rounds"], min(settings.max_rounds, 12))
+            budgets["max_web_rounds"] = max(budgets["max_web_rounds"], min(settings.max_web_rounds, 10))
         return {"score": round(score, 3), "label": label, "budgets": budgets}

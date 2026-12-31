@@ -1338,6 +1338,119 @@ def keyboard_shift_crack(text: str, top: int = 5) -> List[Dict[str, Any]]:
 # ---------------------------------------------------------------------------
 # Composite dispatcher
 # ---------------------------------------------------------------------------
+_FLAG_RE = re.compile(r"(?i)\b(?:flag|ctf|key|pass|password)\{[^\}\r\n]{1,100}\}")
+_B64_CHARS_RE = re.compile(r"^[A-Za-z0-9+/=_-]{24,}$")
+_HEX_CHARS_RE = re.compile(r"^[0-9a-fA-F]{32,}$")
+
+
+def _unwrap_candidate_text(text: Any) -> Tuple[str, bool]:
+    """Normalize bytes / b'...' repr to clean str. Returns (text, is_binary)."""
+    if isinstance(text, (bytes, bytearray)):
+        b = bytes(text)
+        for enc in ("utf-8", "gb18030"):
+            try:
+                return b.decode(enc, errors="strict"), False
+            except Exception:
+                continue
+        return b.hex()[:200], True
+    s = str(text if text is not None else "").strip()
+    if len(s) >= 3 and s[0] == "b" and s[1] in ("'", '"') and s[-1] == s[1]:
+        try:
+            import ast
+            val = ast.literal_eval(s)
+            if isinstance(val, bytes):
+                return _unwrap_candidate_text(val)
+        except Exception:
+            pass
+    return s, False
+
+
+def verify_plaintext_candidate(text: Any, runner_up_text: Any = "") -> Dict[str, Any]:
+    """High-confidence heuristic check before submitting a decoded candidate.
+
+    Prevents 'top-1 brute-force false positive' and 'only outer base64 layer
+    decoded' mistakes. Returns {verified, clean_text, reason[, extracted]}.
+    """
+    s, is_binary = _unwrap_candidate_text(text)
+    clean = s.strip()
+    if is_binary:
+        return {"verified": False, "clean_text": clean, "reason": "binary bytes, not UTF-8 text; check file_magic/extract or keep decoding"}
+
+    flag_m = _FLAG_RE.search(clean)
+    if flag_m:
+        return {"verified": True, "clean_text": clean, "extracted": flag_m.group(0), "reason": "explicit flag/token format wrapper matched"}
+
+    non_ws = re.sub(r"\s+", "", clean)
+    if len(non_ws) < 4:
+        # Short Chinese term (2-3 chars) without spaces, e.g. a name answer.
+        ch_short = sum(1 for x in clean if "\u4e00" <= x <= "\u9fff")
+        if ch_short >= 2 and ch_short == len(non_ws):
+            return {"verified": True, "clean_text": clean, "reason": "short Chinese term (confirm it directly answers the question)"}
+        return {"verified": False, "clean_text": clean, "reason": "decoded text too short to trust (<4 non-space chars)"}
+
+    printable = sum(1 for x in clean if x.isprintable() or x in "\r\n\t") / len(clean)
+    if printable < 0.96 or "\ufffd" in clean:
+        return {"verified": False, "clean_text": clean, "reason": "contains non-printable/control chars or mojibake"}
+
+    # Residual encoding layer check: whole blob is a single base64/hex token.
+    compact = re.sub(r"\s+", "", clean)
+    if re.fullmatch(r"\S+", clean) and (_HEX_CHARS_RE.fullmatch(compact) or _B64_CHARS_RE.fullmatch(compact)):
+        return {"verified": False, "clean_text": clean, "reason": "still looks like an undecoded base64/hex string; decode at least one more layer and re-verify"}
+
+    # Chinese-dominant text.
+    ch = sum(1 for x in clean if "\u4e00" <= x <= "\u9fff")
+    if ch >= 6 and ch / len(non_ws) >= 0.5:
+        common = sum(1 for x in clean if x in _COMMON_CN)
+        if common / ch >= 0.25:
+            return {"verified": True, "clean_text": clean, "reason": "coherent Chinese text with common-character support"}
+        return {"verified": False, "clean_text": clean, "reason": "mostly rare/garbled CJK characters, likely false decryption"}
+
+    # Short pure-Chinese phrase (2-5 chars plus punctuation).
+    if 2 <= ch < 6 and ch / len(non_ws) >= 0.6:
+        return {"verified": True, "clean_text": clean, "reason": "short Chinese phrase (confirm it directly answers the question)"}
+
+    # English / Latin text.
+    letters = re.sub(r"[^A-Za-z]", "", clean)
+    if len(letters) < 4:
+        return {"verified": False, "clean_text": clean, "reason": "too few letters for reliable language verification"}
+
+    words = re.findall(r"[A-Za-z]+", clean.lower())
+    es = english_score(clean[:1200])
+    _ensure_ngrams()
+    if len(letters) < 12 and len(words) <= 2:
+        w0 = words[0] if words else ""
+        if w0 in _WORD or (len(words) == 2 and words[0] in _WORD and words[1] in _WORD):
+            return {"verified": True, "clean_text": clean, "reason": "known short English word candidate"}
+        return {"verified": False, "clean_text": clean, "reason": "short letter token is not a known dictionary word"}
+
+    known = sum(1 for w in words if w in _WORD) if words else 0
+    known_ratio = known / max(1, len(words))
+    if known_ratio < 0.50 or es < -4950.0:
+        return {"verified": False, "clean_text": clean, "reason": f"weak English fit (dict_ratio={known_ratio:.2f}, lang_score={es:.0f}); likely brute-force false positive"}
+
+    # When multiple candidates are compared, require clear separation from runner-up.
+    if runner_up_text:
+        rs, rbin = _unwrap_candidate_text(runner_up_text)
+        if not rbin:
+            es2 = english_score(rs[:1200])
+            if es2 > -4950.0 and abs(es - es2) < 60.0 and es2 >= es - 20.0:
+                return {"verified": False, "clean_text": clean, "reason": "top two plaintext candidates have nearly tied language scores; disambiguate with question context"}
+
+    return {"verified": True, "clean_text": clean, "reason": f"strong English text fit (dict_ratio={known_ratio:.2f}, lang_score={es:.0f})"}
+
+
+def _annotate_verified_candidates(cands: List[Dict[str, Any]]) -> None:
+    for idx, c in enumerate(cands):
+        txt = c.get("text") or c.get("plaintext") or ""
+        runner = ""
+        if idx + 1 < len(cands):
+            runner = cands[idx + 1].get("text") or cands[idx + 1].get("plaintext") or ""
+        v = verify_plaintext_candidate(txt, runner_up_text=runner)
+        c["verified"] = bool(v.get("verified"))
+        c["verify_reason"] = v.get("reason", "")
+        c["clean_text"] = v.get("clean_text", str(txt))
+
+
 def solve_classical(text: str, time_limit: float = 14.0, heavy: bool = True, top: int = 8) -> List[Dict[str, Any]]:
     """Run a broad classical-cipher search and return ranked candidates.
 
@@ -1406,7 +1519,9 @@ def solve_classical(text: str, time_limit: float = 14.0, heavy: bool = True, top
             best_by_text[canon] = it
     out = list(best_by_text.values())
     out.sort(key=lambda x: x.get("score", -1e9), reverse=True)
-    return out[:top]
+    top_items = out[:top]
+    _annotate_verified_candidates(top_items)
+    return top_items
 
 
 def _index_of_coincidence(letters: str) -> float:
@@ -1545,7 +1660,7 @@ def _quick_text_candidate(data: bytes) -> Optional[Dict[str, Any]]:
     return None
 
 
-def analyze_blob(text: str, hint: str = "", max_candidates: int = 10) -> Dict[str, Any]:
+def analyze_blob(text: str, hint: str = "", max_candidates: int = 10, time_budget: float = 18.0) -> Dict[str, Any]:
     """Systematically inspect a mystery "材料" payload: base64/hex layers, entropy,
     file magic, compression, byte transforms and question-derived simple keys.
 
@@ -1561,14 +1676,36 @@ def analyze_blob(text: str, hint: str = "", max_candidates: int = 10) -> Dict[st
     layers: List[Dict[str, Any]] = []
     candidates: List[Dict[str, Any]] = []
     logs: Dict[str, Any] = {}
+    t_start = time.time()
+    # Collect broadly and truncate ONLY AFTER ranking/verification; never let
+    # early garbage brute-force candidates occupy the caller's max_candidates slots.
+    _MAX_COLLECT = 80
+
+    # Load word/ngram dictionaries BEFORE any candidate filtering or scoring
+    # (otherwise first-variant known-word ratio is computed against an empty _WORD).
+    _ensure_ngrams()
 
     def add_cand(method: str, data: bytes, readable: Optional[Dict[str, Any]] = None):
         _ensure_ngrams()
         r = readable or _readable_kind(data)
         if r:
+            txt = str(r["text"])[:4000]
+            ch_n = int(r.get("chinese", 0) or 0)
+            if ch_n >= 3:
+                common = sum(1 for x in txt if x in _COMMON_CN)
+                if common / max(1, ch_n) < 0.15 and "flag" not in txt.lower():
+                    return
+            else:
+                # Filter pure-ASCII symbol garbage produced by blind transforms.
+                words = re.findall(r"[A-Za-z]{2,}", txt.lower())
+                known = sum(1 for w in words if w in _WORD)
+                kr = known / max(1, len(words)) if words else 0.0
+                if not _FLAG_RE.search(txt) and (not words or kr < 0.20):
+                    return
             cand = {"method": method, "encoding": r["encoding"], "chinese": r["chinese"],
-                    "text": r["text"][:4000]}
-            if len(candidates) < max_candidates and all(c["text"][:200] != cand["text"][:200] for c in candidates):
+                    "text": txt}
+            if len(candidates) < _MAX_COLLECT and all(c["text"][:200] != cand["text"][:200] for c in candidates):
+                cand["verified"] = bool(verify_plaintext_candidate(txt).get("verified"))
                 candidates.append(cand)
 
     # 1) Direct decode of the visible token.
@@ -1611,12 +1748,64 @@ def analyze_blob(text: str, hint: str = "", max_candidates: int = 10) -> Dict[st
                 t += "=" * ((4 - len(t) % 4) % 4)
                 b = _b64.b64decode(t)
                 if _readable_kind(b) or _magic_name(b) or _decompress_bytes(b):
-                    variants.append({"layer": name, "bytes": b})
+                    variants.append({"layer": name, "bytes": b, "alt": True})
             except Exception:
                 continue
 
-    # 3) Per-variant analysis (dedup by md5).
+    # 2.5) Expand nested base64/hex string layers (up to 3 total decode hops) so
+    # base64(base64(text)), hex(base64(text)), etc. reach the real inner payload
+    # instead of feeding an intermediate base64 string into classical crackers.
+    queue: List[Tuple[str, bytes, int, bool]] = [
+        (str(v["layer"]), bytes(v["bytes"]), 0, bool(v.get("alt"))) for v in variants
+    ]
+    expanded_variants: List[Dict[str, Any]] = []
+    expanded_seen = set()
+    while queue:
+        layer_name, bval, depth, is_alt = queue.pop(0)
+        if not bval or len(bval) < 4:
+            continue
+        bh = hashlib.md5(bval).hexdigest()
+        if bh in expanded_seen:
+            continue
+        expanded_seen.add(bh)
+        expanded_variants.append({"layer": layer_name, "bytes": bval, "alt": is_alt})
+        if depth >= 2:
+            continue
+        try:
+            txt_probe = bval.decode("ascii").strip()
+        except Exception:
+            txt_probe = ""
+        if not txt_probe or len(txt_probe) < 16 or not re.fullmatch(r"\S+", txt_probe):
+            continue
+        nested: List[Tuple[str, bytes]] = []
+        if re.fullmatch(r"[0-9a-fA-F]+", txt_probe) and len(txt_probe) % 2 == 0 and len(txt_probe) >= 32:
+            try:
+                nb = bytes.fromhex(txt_probe)
+                if nb and nb != bval:
+                    nested.append((layer_name + "->hex", nb))
+            except Exception:
+                pass
+        if re.fullmatch(r"[A-Za-z0-9+/=_-]+", txt_probe):
+            s_probe = txt_probe.replace("-", "+").replace("_", "/")
+            s_probe += "=" * ((4 - len(s_probe) % 4) % 4)
+            try:
+                nb = _b64.b64decode(s_probe)
+                if nb and len(nb) >= 4 and nb != bval:
+                    nested.append((layer_name + "->base64", nb))
+            except Exception:
+                pass
+        for nl, nb in nested:
+            if _readable_kind(nb) or _magic_name(nb):
+                queue.append((nl, nb, depth + 1, is_alt))
+    # Process primary decodes (priority A) before exotic base64 alphabets (priority B).
+    variants = sorted(expanded_variants, key=lambda v: 1 if v.get("alt") else 0)
+
+    # 3) Two-pass per-variant analysis.
+    # Pass 1 (fast, no brute force): metadata, direct readable text and decompress
+    # on ALL variants BEFORE any heavy cracking runs, so real decoded answers
+    # always enter the candidate pool without being crowded out by garbage.
     seen_hashes = set()
+    primary_variants: List[Dict[str, Any]] = []
     for var in variants:
         data = var["bytes"]
         if not data or len(data) < 8:
@@ -1633,33 +1822,56 @@ def analyze_blob(text: str, hint: str = "", max_candidates: int = 10) -> Dict[st
             "strings": [x.decode("ascii", "ignore")[:60] for x in re.findall(rb"[ -~]{5,}", data)[:5]],
         }
         layers.append(info)
-        # direct readable? If it is English-looking classical ciphertext, crack it too.
+        primary_variants.append(var)
+
         r = _readable_kind(data)
-        if r:
+        if r and r.get("encoding") == "utf-8":
             txt = r["text"]
             if r.get("chinese", 0) >= 3:
                 add_cand(f"{var['layer']}->text", data, r)
-            elif r.get("encoding") == "utf-8" and r.get("printable", 0) >= 0.93:
-                import re as _re
-                words = _re.findall(r"[A-Za-z]{2,}", txt.lower())
+            elif r.get("printable", 0) >= 0.93:
+                words = re.findall(r"[A-Za-z]{2,}", txt.lower())
                 known = sum(1 for w in words if w in _WORD)
-                if len(words) >= 3 and known / max(1, len(words)) >= 0.55 and english_score(txt[:800]) > -3600:
+                if len(words) >= 2 and known / max(1, len(words)) >= 0.50 and english_score(txt[:800]) > -4950:
                     add_cand(f"{var['layer']}->text", data, r)
-                else:
-                    # Intermediate classical ciphertext: try fast crackers.
-                    for sol in solve_classical(txt, time_limit=4.0, heavy=True, top=3):
-                        add_cand(f"{var['layer']}->{sol.get('method')}", str(sol.get("plaintext") or "").encode("utf-8", "ignore"))
-        # compression?
         for d in _decompress_bytes(data):
             info.setdefault("decompressed", []).append({"method": d["method"], "length": d["length"]})
             r2 = _readable_kind(d["bytes"])
-            if r2:
+            if r2 and r2.get("encoding") == "utf-8":
                 add_cand(f"{var['layer']}->{d['method']}", d["bytes"], r2)
             elif _magic_name(d["bytes"]):
                 info.setdefault("decompressed_magic", []).append(_magic_name(d["bytes"]))
-            # one nested base64? skip for brevity
-        # byte-level transforms for small/medium binary blobs
-        if len(data) <= 200_000:
+
+    # Pass 2 (heavy, strictly budgeted): run only if Pass 1 found no verified text.
+    crack_calls = 0
+    for var in primary_variants:
+        if any(c.get("verified") for c in candidates):
+            break
+        if (time.time() - t_start) > time_budget:
+            break
+        data = var["bytes"]
+        alt_skip_now = bool(var.get("alt"))
+        if alt_skip_now and any(c.get("verified") for c in candidates):
+            continue
+        r = _readable_kind(data)
+        if r and r.get("encoding") == "utf-8":
+            txt = r["text"]
+            stripped = txt.strip()
+            is_b64_token = bool(re.fullmatch(r"\S+", stripped)) and bool(_B64_CHARS_RE.fullmatch(stripped))
+            if not is_b64_token and crack_calls < 8:
+                words = re.findall(r"[A-Za-z]{2,}", txt.lower())
+                known = sum(1 for w in words if w in _WORD)
+                is_direct_en = bool(len(words) >= 2 and known / max(1, len(words)) >= 0.50 and english_score(txt[:800]) > -4950)
+                is_direct_cn = r.get("chinese", 0) >= 3
+                if not is_direct_en and not is_direct_cn:
+                    crack_calls += 1
+                    elapsed_b = time.time() - t_start
+                    tl = max(0.6, min(3.0, time_budget - elapsed_b))
+                    for sol in solve_classical(txt, time_limit=tl, heavy=True, top=3):
+                        sol_txt = str(sol.get("plaintext") or "")
+                        add_cand(f"{var['layer']}->{sol.get('method')}", sol_txt.encode("utf-8", "ignore"))
+        # byte-level transforms (UTF-8 candidates only, to avoid GBK false Chinese)
+        if len(data) <= 200_000 and not any(c.get("verified") for c in candidates):
             transforms = [("reverse", data[::-1]), ("not", bytes(255 - b for b in data))]
             bitrev_tbl = getattr(analyze_blob, "_bitrev_tbl", None)
             if bitrev_tbl is None:
@@ -1668,27 +1880,27 @@ def analyze_blob(text: str, hint: str = "", max_candidates: int = 10) -> Dict[st
             transforms.append(("bitrev", bytes(bitrev_tbl[b] for b in data)))
             transforms.append(("nibble_swap", bytes(((b << 4) | (b >> 4)) & 0xFF for b in data)))
             for name, x in transforms:
-                add_cand(f"{var['layer']}->{name}", x)
                 r2 = _readable_kind(x)
-                if r2:
+                if r2 and r2.get("encoding") == "utf-8":
                     add_cand(f"{var['layer']}->{name}", x, r2)
-            # single-byte XOR / add / sub
             for k in range(256):
+                if any(c.get("verified") for c in candidates) or (time.time() - t_start) > time_budget:
+                    break
                 x = bytes(b ^ k for b in data)
                 r2 = _quick_text_candidate(x)
-                if r2:
+                if r2 and r2.get("encoding") == "utf-8":
                     add_cand(f"{var['layer']}->xor{k}", x, r2)
                 x = bytes((b - k) % 256 for b in data)
                 r2 = _quick_text_candidate(x)
-                if r2:
+                if r2 and r2.get("encoding") == "utf-8":
                     add_cand(f"{var['layer']}->sub{k}", x, r2)
                 x = bytes((b + k) % 256 for b in data)
                 r2 = _quick_text_candidate(x)
-                if r2:
+                if r2 and r2.get("encoding") == "utf-8":
                     add_cand(f"{var['layer']}->add{k}", x, r2)
 
     # 4) Hint/question-derived simple keys (XOR/add/sub/RC4/AES-CTR) on the main decoded layer.
-    if hint and variants:
+    if hint and variants and not any(c.get("verified") for c in candidates) and (time.time() - t_start) <= time_budget:
         main = next((v["bytes"] for v in variants if v["layer"] == "base64"), variants[0]["bytes"])
         hint_text = str(hint)
         keys: List[str] = []
@@ -1736,14 +1948,26 @@ def analyze_blob(text: str, hint: str = "", max_candidates: int = 10) -> Dict[st
         except Exception:
             return (0, 0.0)
 
-    candidates.sort(key=_cand_rank, reverse=True)
+    _annotate_verified_candidates(candidates)
+    base_rank = _cand_rank
+    candidates.sort(key=lambda c: (1 if c.get("verified") else 0, base_rank(c)), reverse=True)
+    top_cands = candidates[:max_candidates]
+    _annotate_verified_candidates(top_cands)
+    verified_list = [c for c in top_cands if c.get("verified")]
+    top_verified = verified_list[0]["clean_text"] if verified_list else ""
+    extracted_flag = ""
+    if verified_list and verified_list[0].get("extracted"):
+        extracted_flag = verified_list[0]["extracted"]
 
     # Decide likely encrypted / next advice.
     main_info = layers[0] if layers else {}
     ent = main_info.get("entropy", 0.0)
     likely_encrypted = bool(main_info) and ent >= 7.2 and not candidates and not main_info.get("magic")
     if candidates:
-        summary = f"Found {len(candidates)} readable candidate(s); top method={candidates[0]['method']}"
+        summary = (
+            f"Found {len(candidates)} readable candidate(s); top method={candidates[0]['method']}; "
+            f"verified plaintext count={len(verified_list)}"
+        )
     elif likely_encrypted:
         summary = (f"No readable content recovered: payload length={main_info.get('length')}, entropy={ent} "
                    f"(near-random). Tried standard/base64-alphabet decoders, common decompressors, single-byte and hint-derived XOR/RC4/AES-CTR. "
@@ -1755,9 +1979,18 @@ def analyze_blob(text: str, hint: str = "", max_candidates: int = 10) -> Dict[st
         "likely_encrypted": likely_encrypted,
         "layers": layers[:6],
         "logs": logs,
-        "candidates": candidates[:max_candidates],
+        "candidates": top_cands,
+        "top_verified": top_verified,
+        "verified_count": len(verified_list),
+        "extracted_flag": extracted_flag,
         "advice": ("If no scheme/key is given and payload is high-entropy with no magic, do not fabricate a numeric answer; "
-                   "verify whether the prompt omitted a key/hint, then answer conservatively (e.g. 无法确定).") if likely_encrypted else "",
+                   "verify whether the prompt omitted a key/hint, then answer conservatively (e.g. 无法确定).") if likely_encrypted else (
+            ("A candidate passed verified checks (see top_verified). Confirm it matches the exact requested output format/scope; "
+             + (f"task mentions flag extraction -> extracted_flag={extracted_flag}. " if extracted_flag else " ")
+             + "If it is only an intermediate layer or wrong scope, keep decoding.")
+            if top_verified else
+            "No candidate passed strict verification yet; decode another base64/hex layer or try the next key/method before answering."
+        ),
     }
 
 
